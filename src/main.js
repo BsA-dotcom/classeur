@@ -1,0 +1,1229 @@
+import { APP, SUBJECTS, CATEGORIES, PARTS, DEFAULT_YEARS, SUBJECT_COLORS, subjectColor } from './config.js';
+import { esc, norm, words, sameName, sameSegs, fmtSize, fmtDate, fmtAgo, plural, extOf, baseOf, kindOf, kindLabel, hasThumb, cleanName, cmpName } from './util.js';
+import { Tree, kvGet, kvSet, kvClear } from './store.js';
+import { Meta } from './meta.js';
+import { createAuth } from './auth.js';
+import { GraphDrive } from './drive-graph.js';
+import { DemoDrive } from './drive-demo.js';
+import { I, toast, openSheet, closeSheet, confirmSheet, promptSheet } from './ui.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const LS = {
+  get: (k, d = null) => localStorage.getItem('classeur.' + k) ?? d,
+  set: (k, v) => (v == null || v === '' ? localStorage.removeItem('classeur.' + k) : localStorage.setItem('classeur.' + k, v)),
+};
+
+const S = {
+  drive: null, auth: null, demo: false, tree: new Tree(), meta: null, cfg: null,
+  cacheKey: null, syncing: null, error: null, lastSync: null, renderedVersion: -1,
+  filters: { year: LS.get('year.filter', ''), lycee: LS.get('lycee.filter', '') },
+  search: { q: '', subject: '', category: '', part: '' },
+  sort: LS.get('sort', 'name'),
+  thumbs: new Map(), account: null, installEvt: null, upload: null,
+};
+
+// ======================================================================
+// Classement
+// ======================================================================
+// Matières = liste de config.js + matières ajoutées dans les réglages
+// + tout dossier créé directement à la racine dans OneDrive (par toi, Claude, ChatGPT…).
+function buildCfg() {
+  const st = S.meta?.settings || {};
+  const subjects = [...SUBJECTS, ...(st.extraSubjects || [])];
+  const top = S.tree.children(S.tree.rootId).filter((it) => it.folder).sort((a, b) => cmpName(a.name, b.name));
+  for (const it of top) {
+    if (subjects.some((s) => sameName(s.name, it.name))) continue;
+    const h = [...norm(it.name)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+    subjects.push({ id: 'dir:' + norm(it.name), name: it.name, short: it.name, abbr: it.name.slice(0, 2),
+      color: SUBJECT_COLORS[h % SUBJECT_COLORS.length], auto: true });
+  }
+  return {
+    subjects,
+    lycees: st.lycees || [],
+    years: st.years || DEFAULT_YEARS,
+  };
+}
+
+// Lycée / année d'un fichier : saisis dans l'app (par identifiant) ou écrits par une IA
+// dans donnees.json > "chemins" (par chemin, ex. "Mathématiques/DL/Énoncés/DL1.pdf").
+let pathMetaCache = { src: null, m: new Map() };
+function fmeta(f, pathOnly = false) {
+  const byId = pathOnly ? {} : S.meta.file(f.id);
+  const paths = S.meta.data.chemins;
+  if (!paths || typeof paths !== 'object') return byId;
+  if (pathMetaCache.src !== paths) {
+    pathMetaCache = { src: paths, m: new Map(Object.entries(paths).map(([k, v]) => [k.split('/').map(norm).join('/'), v])) };
+  }
+  const p = pathMetaCache.m.get(S.tree.path(f.id).map(norm).join('/'));
+  return p ? { ...p, ...byId } : byId;
+}
+const subj = (id) => S.cfg.subjects.find((s) => s.id === id);
+const cat = (id) => CATEGORIES.find((c) => c.id === id);
+const part = (id) => PARTS.find((p) => p.id === id);
+
+// Lit un chemin de dossier : matière / catégorie / (énoncés|corrigés) / sous-dossiers…
+function classify(dir) {
+  const r = { subject: null, category: null, part: null, sub: [] };
+  const s = dir.length ? S.cfg.subjects.find((x) => sameName(x.name, dir[0])) : null;
+  if (!s) { r.sub = [...dir]; r.raw = dir.length > 0; return r; }
+  r.subject = s.id;
+  const c = dir.length > 1 ? CATEGORIES.find((x) => sameName(x.name, dir[1])) : null;
+  if (!c) { r.sub = dir.slice(1); return r; }
+  r.category = c.id;
+  let i = 2;
+  if (c.split && dir.length > 2) {
+    const p = PARTS.find((x) => sameName(x.name, dir[2]));
+    if (p) { r.part = p.id; i = 3; }
+  }
+  r.sub = dir.slice(i);
+  return r;
+}
+
+function destSegs(st) {
+  if (!st.subject) return st.raw && st.sub.length ? [...st.sub] : null;
+  const out = [subj(st.subject).name];
+  if (st.category) {
+    const c = cat(st.category);
+    out.push(c.name);
+    if (c.split) out.push(part(st.part || 'enonces').name);
+  }
+  return [...out, ...(st.sub || [])];
+}
+
+const dirOf = (f) => S.tree.path(f.id).slice(0, -1);
+let infoCache = { v: -1, m: new Map() };
+function info(f) {
+  if (infoCache.v !== S.tree.version) infoCache = { v: S.tree.version, m: new Map() };
+  let r = infoCache.m.get(f.id);
+  if (!r) { r = classify(dirOf(f)); infoCache.m.set(f.id, r); }
+  return r;
+}
+
+function guess(name) {
+  const w = ' ' + words(name) + ' ';
+  const r = {};
+  for (const s of S.cfg.subjects) if (s.match && new RegExp(s.match).test(w)) { r.subject = s.id; break; }
+  for (const c of CATEGORIES) if (c.match && new RegExp(c.match).test(w)) { r.category = c.id; break; }
+  if (/\b(corriges?|corrigee|correction|corr|solutions?|sol)\b/.test(w)) r.part = 'corriges';
+  for (const y of [...S.cfg.years].sort((a, b) => b.length - a.length)) if (w.includes(' ' + words(y) + ' ')) { r.year = y; break; }
+  for (const l of S.cfg.lycees) { const lw = words(l); if (lw.length > 2 && w.includes(' ' + lw + ' ')) { r.lycee = l; break; } }
+  return r;
+}
+
+const visible = (f) => {
+  const m = fmeta(f);
+  return (!S.filters.year || m.year === S.filters.year) && (!S.filters.lycee || m.lycee === S.filters.lycee);
+};
+const vis = (list) => list.filter(visible);
+
+function sortFiles(list) {
+  return [...list].sort(S.sort === 'date' ? (a, b) => (b.ctime || '').localeCompare(a.ctime || '') : (a, b) => cmpName(a.name, b.name));
+}
+
+function placeLabel(f) {
+  const c = info(f);
+  if (!c.subject) return dirOf(f).join(' › ') || APP.rootFolder;
+  return [subj(c.subject).short, c.category && cat(c.category).name, c.part && part(c.part).name, ...c.sub].filter(Boolean).join(' › ');
+}
+
+const hrefFor = (segs) => '#/b/' + segs.map(encodeURIComponent).join('/');
+
+// ======================================================================
+// Démarrage
+// ======================================================================
+async function boot() {
+  applyTheme();
+  registerSW();
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvt = e; });
+
+  const params = new URLSearchParams(location.search);
+  const shared = params.has('share');
+  if (params.toString()) history.replaceState(null, '', location.pathname + location.hash);
+
+  if (LS.get('mode') === 'demo') return start(new DemoDrive(APP.rootFolder), null, shared);
+
+  const clientId = APP.clientId || LS.get('clientId');
+  if (!clientId) return viewSetup();
+  let auth;
+  try { auth = await createAuth(clientId); } catch (e) { return viewGate(`<p class="err">${esc(e.message)}</p>`); }
+  if (!auth.account()) return viewLogin(auth);
+  S.auth = auth;
+  start(new GraphDrive(auth, APP.rootFolder), auth.account().homeAccountId, shared);
+}
+
+async function start(drive, key, shared) {
+  S.drive = drive;
+  S.demo = !!drive.demo;
+  S.cacheKey = key ? 'tree:' + key : null;
+  S.meta = new Meta(drive, key ? 'meta:' + key : null);
+  if (S.cacheKey) {
+    S.tree = Tree.from(await kvGet(S.cacheKey));
+    await S.meta.loadCached();
+    if (S.tree.rootId) drive.rootId = S.tree.rootId;
+  }
+  S.cfg = buildCfg();
+  mountShell();
+  render();
+  window.addEventListener('hashchange', () => { S.thumbQueue = []; render(); window.scrollTo(0, 0); });
+  setupDragDrop();
+  if (shared) openSharedInbox();
+  await sync(true);
+  drive.me().then((m) => { S.account = m; if (route().name === 'settings') render(); }).catch(() => {});
+  setInterval(() => { if (document.visibilityState === 'visible' && !S.upload?.busy) sync(); }, 60_000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+  window.addEventListener('online', () => sync());
+}
+
+function sync(full = false) {
+  if (S.syncing) return S.syncing.then(() => sync(full));
+  S.syncing = (async () => {
+    setSyncUI(true);
+    const hadError = !!S.error;
+    try {
+      if (full || !S.drive.rootId) S.tree.setRoot(await S.drive.init());
+      else if (!S.tree.rootId) S.tree.setRoot(S.drive.rootId);
+      if (full) { await S.meta.load(); S.cfg = buildCfg(); }
+      const d = await S.drive.delta(S.tree.deltaLink);
+      S.tree.apply(d.items, d.reset);
+      S.tree.deltaLink = d.deltaLink;
+      if (S.cacheKey) kvSet(S.cacheKey, S.tree.toJSON());
+      S.error = null;
+      S.lastSync = Date.now();
+    } catch (e) {
+      console.error(e);
+      S.error = e;
+    } finally {
+      S.syncing = null;
+      setSyncUI(false);
+      if (full || hadError !== !!S.error || S.renderedVersion !== S.tree.version) render();
+    }
+  })();
+  return S.syncing;
+}
+
+// ======================================================================
+// Écrans d'accueil (configuration, connexion)
+// ======================================================================
+function viewGate(inner) {
+  const app = $('#app');
+  app.className = 'gate';
+  app.innerHTML = `<div class="gate-card"><div class="gate-brand"><img src="icons/icon.svg" alt=""><span>${APP.name}</span></div>${inner}</div>`;
+  return app;
+}
+
+function viewSetup() {
+  const app = viewGate(`
+    <h1>Relier l'app à OneDrive</h1>
+    <p class="muted">Colle l'« ID d'application (client) » obtenu sur le portail Azure. À faire une seule fois.</p>
+    <form id="setup" class="stack">
+      <label class="field"><span>ID d'application</span>
+        <input name="id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" required pattern="[0-9a-fA-F-]{36}"></label>
+      <button class="btn primary block">Continuer</button>
+    </form>
+    <button class="btn ghost block" id="demo">Essayer sans compte (démo)</button>`);
+  $('#setup', app).addEventListener('submit', (e) => {
+    e.preventDefault();
+    LS.set('clientId', e.target.id.value.trim());
+    location.reload();
+  });
+  $('#demo', app).addEventListener('click', () => { LS.set('mode', 'demo'); location.reload(); });
+}
+
+function viewLogin(auth) {
+  const app = viewGate(`
+    <h1>Tes fichiers de prépa, rangés.</h1>
+    <p class="muted">Connecte ton compte Microsoft : tout est rangé dans un seul dossier de ton OneDrive, « Applications/${esc(APP.rootFolder)} ». L’app n’a accès à rien d’autre.</p>
+    <button class="btn primary block" id="login">Se connecter avec Microsoft</button>
+    <button class="btn ghost block" id="demo">Essayer sans compte (démo)</button>
+    ${APP.clientId ? '' : '<button class="linkish" id="reset">Changer l’ID d’application</button>'}`);
+  $('#login', app).addEventListener('click', () => auth.login());
+  $('#demo', app).addEventListener('click', () => { LS.set('mode', 'demo'); location.reload(); });
+  $('#reset', app)?.addEventListener('click', () => { LS.set('clientId', null); location.reload(); });
+}
+
+// ======================================================================
+// Structure de la page
+// ======================================================================
+function mountShell() {
+  const app = $('#app');
+  app.className = 'shell';
+  app.innerHTML = `
+    <aside class="side">
+      <a class="brand" href="#/"><img src="icons/icon.svg" alt=""><span>${APP.name}</span></a>
+      <nav class="side-nav">
+        <a data-nav="home" href="#/">${I.home}<span>Accueil</span></a>
+        <a data-nav="recent" href="#/recent">${I.clock}<span>Récents</span></a>
+        <a data-nav="search" href="#/search">${I.search}<span>Recherche</span></a>
+      </nav>
+      <div class="side-label">Matières</div>
+      <nav class="side-subjects" id="side-subjects"></nav>
+      <div class="side-foot">
+        <a data-nav="settings" href="#/settings">${I.gear}<span>Réglages</span></a>
+        <div class="sync-line" id="sync-line"></div>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="top">
+        <button class="icon-btn back" id="back" aria-label="Retour">${I.left}</button>
+        <label class="searchbox">${I.search}<input id="q" type="search" placeholder="Rechercher un fichier…" autocomplete="off" enterkeyhint="search"></label>
+        <button class="icon-btn" id="sync-btn" title="Synchroniser" aria-label="Synchroniser">${I.sync}</button>
+        <button class="btn primary add-btn" data-add>${I.plus}<span>Ajouter</span></button>
+      </header>
+      <div id="banner"></div>
+      <main id="view" class="view"></main>
+    </div>
+    <nav class="bottom">
+      <a data-nav="home" href="#/">${I.home}<span>Accueil</span></a>
+      <a data-nav="recent" href="#/recent">${I.clock}<span>Récents</span></a>
+      <button class="fab" data-add aria-label="Ajouter">${I.plus}</button>
+      <a data-nav="search" href="#/search">${I.search}<span>Recherche</span></a>
+      <a data-nav="settings" href="#/settings">${I.gear}<span>Réglages</span></a>
+    </nav>`;
+
+  const q = $('#q');
+  q.addEventListener('input', () => {
+    S.search.q = q.value;
+    if (route().name !== 'search') location.hash = '#/search';
+    else renderView();
+  });
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') q.blur(); });
+  $('#back').addEventListener('click', goUp);
+  $('#sync-btn').addEventListener('click', () => sync(true));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && !e.target.closest('input, textarea, select')) { e.preventDefault(); q.focus(); }
+  });
+  app.addEventListener('click', onClick);
+  app.addEventListener('change', onChange);
+}
+
+function goUp() {
+  const r = route();
+  if (r.name === 'browse' && r.segs.length > 1) location.hash = hrefFor(r.segs.slice(0, -1));
+  else location.hash = '#/';
+}
+
+function setSyncUI(busy) {
+  const b = $('#sync-btn');
+  if (b) b.classList.toggle('spin', !!busy);
+  const l = $('#sync-line');
+  if (l) {
+    l.innerHTML = busy ? 'Synchronisation…'
+      : S.error ? `<span class="err">Hors ligne · copie locale</span>`
+      : S.demo ? 'Mode démo' : `Synchronisé ${fmtAgo(S.lastSync)}`;
+  }
+  const ban = $('#banner');
+  if (ban) {
+    ban.innerHTML = !busy && S.error
+      ? `<div class="banner">${I.cloudOff}<span>${S.error.offline || !navigator.onLine ? 'Hors ligne : affichage de la dernière copie.' : esc(S.error.message)}</span><button class="btn small" data-act="retry">Réessayer</button></div>`
+      : '';
+  }
+}
+
+function route() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [head, ...rest] = h.split('/');
+  if (head === 'b') return { name: 'browse', segs: rest.filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } }) };
+  if (['recent', 'search', 'settings'].includes(head)) return { name: head };
+  return { name: 'home' };
+}
+
+function render() {
+  if (!S.cfg || !$('#view')) return;
+  S.renderedVersion = S.tree.version;
+  S.cfg = buildCfg();
+  const r = route();
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === r.name));
+  $('#back').classList.toggle('show', r.name !== 'home');
+  if (r.name !== 'search' && S.search.q) { S.search.q = ''; $('#q').value = ''; }
+  renderSide(r);
+  renderView();
+  setSyncUI(!!S.syncing);
+}
+
+function renderView() {
+  const r = route();
+  const v = $('#view');
+  io?.disconnect();
+  S.thumbQueue = [];
+  v.innerHTML = r.name === 'browse' ? viewBrowse(r.segs)
+    : r.name === 'recent' ? viewRecent()
+    : r.name === 'search' ? viewSearch()
+    : r.name === 'settings' ? viewSettings()
+    : viewHome();
+  hydrateThumbs(v);
+}
+
+function renderSide(r) {
+  const cur = r.name === 'browse' ? r.segs[0] : null;
+  $('#side-subjects').innerHTML = S.cfg.subjects.map((s) => {
+    const n = vis(S.tree.filesUnder([s.name])).length;
+    return `<a href="${hrefFor([s.name])}" class="${cur && sameName(cur, s.name) ? 'on' : ''}">
+      <i class="dot" ${tint(s)}></i><span>${esc(s.name)}</span><em>${n || ''}</em></a>`;
+  }).join('');
+}
+
+// ======================================================================
+// Morceaux d'interface
+// ======================================================================
+// Couleur d'une matière, posée sur un élément (dot, mono, carte).
+const tint = (s) => `style="--c:${subjectColor(s)}"${s.color === 'paper' ? ' data-tint="paper"' : ''}`;
+const mono = (s, size = '') => `<span class="mono ${size}" ${tint(s)}>${esc(s.abbr || s.name.slice(0, 2))}</span>`;
+
+function thumb(f, cls = '') {
+  return `<div class="thumb ${cls} k-${kindOf(f.name)}" ${hasThumb(f.name) ? `data-thumb="${f.id}"` : ''}><span>${esc(kindLabel(f.name))}</span></div>`;
+}
+
+function fileRow(f, { place = false, badgePart = false } = {}) {
+  const m = fmeta(f);
+  const c = info(f);
+  const bits = [
+    place ? placeLabel(f) : null,
+    m.lycee, m.year, fmtDate(f.ctime), fmtSize(f.size),
+  ].filter(Boolean).map(esc).join(' · ');
+  const badge = badgePart && c.part ? `<span class="tag ${c.part}">${c.part === 'corriges' ? 'Corrigé' : 'Énoncé'}</span>` : '';
+  return `<div class="row file" data-open="${f.id}">
+    ${thumb(f)}
+    <div class="row-main"><div class="row-title">${badge}<span>${esc(f.name)}</span></div><div class="row-meta">${bits}</div></div>
+    <div class="row-actions">
+      <button class="icon-btn hide-sm" data-act="download" data-id="${f.id}" title="Télécharger">${I.download}</button>
+      <button class="icon-btn" data-act="menu" data-id="${f.id}" title="Plus d'actions" aria-label="Plus d'actions">${I.more}</button>
+    </div></div>`;
+}
+
+function folderRow(it, segs) {
+  const n = S.tree.filesUnder([...segs, it.name]).length;
+  return `<div class="row folder">
+    <a class="row-link" href="${hrefFor([...segs, it.name])}">
+      <div class="thumb fold">${I.folder}</div>
+      <div class="row-main"><div class="row-title"><span>${esc(it.name)}</span></div><div class="row-meta">${plural(n, 'fichier', 'fichiers')}</div></div>
+    </a>
+    <div class="row-actions"><button class="icon-btn" data-act="fmenu" data-id="${it.id}" aria-label="Actions du dossier">${I.more}</button></div>
+  </div>`;
+}
+
+function recentCard(f) {
+  const c = info(f);
+  const s = c.subject && subj(c.subject);
+  return `<div class="rcard" data-open="${f.id}">
+    ${thumb(f, 'big')}
+    <div class="rbody">
+      <div class="rtitle">${esc(f.name)}</div>
+      <div class="rmeta">${s ? `<i class="dot" ${tint(s)}></i>` : ''}<span>${esc(placeLabel(f))}</span></div>
+    </div>
+    <button class="icon-btn rmore" data-act="menu" data-id="${f.id}" aria-label="Plus d'actions">${I.more}</button>
+  </div>`;
+}
+
+function selectBox(key, all, opts, val) {
+  return `<label class="select ${val ? 'on' : ''}"><select data-filter="${key}">
+    <option value="">${esc(all)}</option>
+    ${opts.map((o) => `<option value="${esc(o.v ?? o)}" ${(o.v ?? o) === val ? 'selected' : ''}>${esc(o.l ?? o)}</option>`).join('')}
+  </select>${I.down}</label>`;
+}
+
+function filterBar(extra = '') {
+  const y = S.cfg.years.length ? selectBox('year', 'Toutes les années', S.cfg.years, S.filters.year) : '';
+  const l = S.cfg.lycees.length ? selectBox('lycee', 'Tous les lycées', S.cfg.lycees, S.filters.lycee) : '';
+  if (!extra && !y && !l) return '';
+  return `<div class="filters">${extra}${y}${l}</div>`;
+}
+
+const empty = (title, text, btn = true) => `<div class="empty">
+  <div class="empty-icon">${I.folder}</div><h3>${esc(title)}</h3><p class="muted">${esc(text)}</p>
+  ${btn ? `<button class="btn primary" data-add>${I.plus}<span>Ajouter des fichiers</span></button>` : ''}</div>`;
+
+function crumbs(segs) {
+  const parts = [`<a href="#/">${esc(APP.rootFolder)}</a>`];
+  segs.forEach((s, i) => {
+    parts.push(i === segs.length - 1 ? `<span>${esc(s)}</span>` : `<a href="${hrefFor(segs.slice(0, i + 1))}">${esc(s)}</a>`);
+  });
+  return `<nav class="crumbs">${parts.join(`<i>${I.right}</i>`)}</nav>`;
+}
+
+// ======================================================================
+// Vues
+// ======================================================================
+function viewHome() {
+  const files = vis(S.tree.files());
+  const total = files.reduce((a, f) => a + f.size, 0);
+  const cards = S.cfg.subjects.map((s) => {
+    const fs = vis(S.tree.filesUnder([s.name]));
+    const by = {};
+    for (const f of fs) { const c = info(f).category; if (c) by[c] = (by[c] || 0) + 1; }
+    const summary = CATEGORIES.filter((c) => by[c.id]).map((c) => `<span>${esc(c.name)} <b>${by[c.id]}</b></span>`).join('');
+    return `<a class="subj" href="${hrefFor([s.name])}" ${tint(s)}>
+      <div class="subj-head">${mono(s)}<div><div class="subj-name">${esc(s.name)}</div>
+      <div class="subj-meta">${fs.length ? plural(fs.length, 'fichier', 'fichiers') : 'Vide'}</div></div></div>
+      ${summary ? `<div class="subj-cats">${summary}</div>` : ''}
+    </a>`;
+  }).join('');
+
+  const others = S.tree.children(S.tree.rootId).filter((it) => it.folder && !S.cfg.subjects.some((s) => sameName(s.name, it.name)));
+  const loose = vis(S.tree.children(S.tree.rootId).filter((it) => !it.folder));
+  const recents = [...files].sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 10);
+
+  return `
+    <div class="page-head"><div><h1>Mes fichiers</h1>
+      <p class="muted">${plural(files.length, 'fichier', 'fichiers')} · ${fmtSize(total)}</p></div></div>
+    ${filterBar()}
+    ${files.length || others.length ? '' : empty('Aucun fichier pour l’instant', 'Ajoute tes cours, TD, DL… Ils seront rangés automatiquement dans ton OneDrive.')}
+    ${recents.length ? `<section><div class="sec-row"><h2 class="sec">Ajouts récents</h2><a class="more-link" href="#/recent">Tout voir</a></div>
+      <div class="strip">${recents.map(recentCard).join('')}</div></section>` : ''}
+    <section><h2 class="sec">Matières</h2><div class="subj-grid">${cards}</div></section>
+    ${others.length || loose.length ? `<section><h2 class="sec">Autres dossiers</h2><div class="list">
+      ${others.map((it) => folderRow(it, [])).join('')}${sortFiles(loose).map((f) => fileRow(f)).join('')}</div></section>` : ''}`;
+}
+
+function viewSubject(s) {
+  const all = vis(S.tree.filesUnder([s.name]));
+  const size = all.reduce((a, f) => a + f.size, 0);
+  const cnt = {};
+  for (const f of all) {
+    const c = info(f);
+    if (!c.category) continue;
+    cnt[c.category] = (cnt[c.category] || 0) + 1;
+    if (c.part) cnt[c.category + '|' + c.part] = (cnt[c.category + '|' + c.part] || 0) + 1;
+  }
+  const cell = (n, href) => `<a class="cell ${n ? '' : 'zero'}" href="${href}">${n || '0'}</a>`;
+  const rows = CATEGORIES.map((c) => {
+    const base = [s.name, c.name];
+    const t = cnt[c.id] || 0;
+    const parts = c.split
+      ? PARTS.map((p) => `<td>${cell(cnt[c.id + '|' + p.id] || 0, hrefFor([...base, p.name]))}</td>`).join('')
+      : `<td class="na" colspan="2"></td>`;
+    return `<tr class="${t ? '' : 'dim'}">
+      <th><a href="${hrefFor(base)}"><span class="cat-name">${esc(c.name)}</span><span class="cat-long">${esc(c.long)}</span></a></th>
+      ${parts}<td class="tot">${cell(t, hrefFor(base))}</td></tr>`;
+  }).join('');
+
+  const sid = S.tree.idAt([s.name]);
+  const extraFolders = sid ? S.tree.children(sid).filter((it) => it.folder && !CATEGORIES.some((c) => sameName(c.name, it.name))) : [];
+  const loose = sid ? vis(S.tree.children(sid).filter((it) => !it.folder)) : [];
+  const recents = [...all].sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 5);
+
+  return `
+    <div class="page-head">
+      <div class="title-with-mono">${mono(s, 'lg')}<div><h1>${esc(s.name)}</h1>
+      <p class="muted">${plural(all.length, 'fichier', 'fichiers')} · ${fmtSize(size)}</p></div></div>
+      <button class="btn add-here" data-add>${I.plus}<span>Ajouter ici</span></button>
+    </div>
+    ${filterBar()}
+    <div class="card"><table class="matrix">
+      <thead><tr><th></th><th>Énoncés</th><th>Corrigés</th><th>Total</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    ${extraFolders.length || loose.length ? `<section><h2 class="sec">Autres dossiers</h2><div class="list">
+      ${extraFolders.map((it) => folderRow(it, [s.name])).join('')}${sortFiles(loose).map((f) => fileRow(f)).join('')}</div></section>` : ''}
+    ${recents.length ? `<section><h2 class="sec">Derniers ajouts</h2><div class="list">${recents.map((f) => fileRow(f, { place: true })).join('')}</div></section>` : ''}`;
+}
+
+function viewBrowse(segs) {
+  if (!segs.length) return viewHome();
+  const cls = classify(segs);
+  const s = cls.subject && subj(cls.subject);
+  if (s && segs.length === 1) return viewSubject(s);
+
+  const c = cls.category && cat(cls.category);
+  const atCat = c && !cls.part && !cls.sub.length;
+  const atPart = c && cls.part && !cls.sub.length;
+  const catSegs = c ? [s.name, c.name] : null;
+
+  let title = segs[segs.length - 1];
+  if (atCat) title = c.long;
+  if (atPart) title = `${c.long} · ${part(cls.part).name}`;
+
+  let tabs = '';
+  if (c && c.split && (atCat || atPart)) {
+    const all = vis(S.tree.filesUnder(catSegs));
+    const n = (pid) => all.filter((f) => info(f).part === pid).length;
+    tabs = `<div class="tabs">
+      <a class="${atCat ? 'on' : ''}" href="${hrefFor(catSegs)}">Tout <em>${all.length}</em></a>
+      ${PARTS.map((p) => `<a class="${cls.part === p.id ? 'on' : ''}" href="${hrefFor([...catSegs, p.name])}">${esc(p.name)} <em>${n(p.id)}</em></a>`).join('')}
+    </div>`;
+  }
+
+  const id = S.tree.idAt(segs);
+  let folders = [], files = [];
+  if (atCat && c.split) {
+    // « Tout » : tous les fichiers de la catégorie, énoncés et corrigés mélangés.
+    files = vis(S.tree.filesUnder(segs));
+    folders = id ? S.tree.children(id).filter((it) => it.folder && !PARTS.some((p) => sameName(p.name, it.name))) : [];
+    const inFolders = new Set(folders.flatMap((fo) => S.tree.filesUnder([...segs, fo.name]).map((f) => f.id)));
+    files = files.filter((f) => !inFolders.has(f.id));
+  } else if (id) {
+    const kids = S.tree.children(id);
+    folders = kids.filter((it) => it.folder).sort((a, b) => cmpName(a.name, b.name));
+    files = vis(kids.filter((it) => !it.folder));
+  }
+
+  const sortBtn = `<button class="btn small ghost" data-act="sort">${I.sort}<span>${S.sort === 'date' ? 'Par date' : 'Par nom'}</span></button>`;
+  const body = folders.length || files.length
+    ? `<div class="list">${folders.map((it) => folderRow(it, segs)).join('')}${sortFiles(files).map((f) => fileRow(f, { badgePart: atCat })).join('')}</div>`
+    : empty('Rien ici pour l’instant', 'Ajoute un fichier : il sera rangé dans ce dossier.');
+
+  return `
+    ${crumbs(segs)}
+    <div class="page-head">
+      <div class="title-with-mono">${s ? mono(s) : ''}<div><h1>${esc(title)}</h1>
+        <p class="muted">${plural(files.length, 'fichier', 'fichiers')}${folders.length ? ' · ' + plural(folders.length, 'dossier', 'dossiers') : ''}</p></div></div>
+      <button class="btn add-here" data-add>${I.plus}<span>Ajouter ici</span></button>
+    </div>
+    ${tabs}
+    <div class="toolbar">${filterBar()}<div class="toolbar-right">${sortBtn}
+      <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div></div>
+    ${body}`;
+}
+
+function viewRecent() {
+  const files = vis(S.tree.files()).sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 150);
+  return `
+    <div class="page-head"><div><h1>Récents</h1><p class="muted">Les derniers fichiers ajoutés</p></div></div>
+    ${filterBar()}
+    ${files.length ? `<div class="list">${files.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun fichier', 'Les fichiers que tu ajoutes apparaîtront ici.')}`;
+}
+
+function viewSearch() {
+  const q = words(S.search.q).split(' ').filter(Boolean);
+  const sf = S.search;
+  const active = q.length || sf.subject || sf.category || sf.part || S.filters.year || S.filters.lycee;
+  let res = [];
+  if (active) {
+    res = vis(S.tree.files()).filter((f) => {
+      const c = info(f);
+      if (sf.subject && c.subject !== sf.subject) return false;
+      if (sf.category && c.category !== sf.category) return false;
+      if (sf.part && c.part !== sf.part) return false;
+      if (!q.length) return true;
+      const hay = words(f.name + ' ' + placeLabel(f) + ' ' + (fmeta(f).lycee || ''));
+      return q.every((t) => hay.includes(t));
+    });
+    res = sortFiles(res).slice(0, 300);
+  }
+  const extra = selectBox('s:subject', 'Toutes les matières', S.cfg.subjects.map((s) => ({ v: s.id, l: s.name })), sf.subject)
+    + selectBox('s:category', 'Toutes les catégories', CATEGORIES.map((c) => ({ v: c.id, l: c.name })), sf.category)
+    + selectBox('s:part', 'Énoncés et corrigés', PARTS.map((p) => ({ v: p.id, l: p.name })), sf.part);
+  return `
+    <div class="page-head"><div><h1>Recherche</h1>
+      <p class="muted">${active ? plural(res.length, 'résultat', 'résultats') : 'Tape un nom, ou choisis des filtres.'}</p></div></div>
+    ${filterBar(extra)}
+    ${active ? (res.length ? `<div class="list">${res.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun résultat', 'Essaie un autre mot ou retire un filtre.', false)) : ''}`;
+}
+
+function viewSettings() {
+  const a = S.account;
+  const pct = a && a.total ? Math.min(100, (a.used / a.total) * 100) : 0;
+  const theme = LS.get('theme', 'auto');
+  const chipList = (items, kind) => items.map((x, i) => `<span class="chip static">${esc(x)}<button data-set="rm-${kind}" data-i="${i}" aria-label="Retirer">${I.x}</button></span>`).join('');
+  const extra = S.meta.settings.extraSubjects || [];
+  return `
+    <div class="page-head"><div><h1>Réglages</h1></div></div>
+
+    <section class="card pad"><h2 class="sec">Compte</h2>
+      ${a ? `<div class="acct"><div><b>${esc(a.name || '')}</b><div class="muted">${esc(a.email || '')}</div></div></div>
+        ${a.total ? `<div class="quota"><div class="quota-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <div class="muted small">${fmtSize(a.used)} utilisés sur ${fmtSize(a.total)}</div></div>` : ''}` : '<p class="muted">Chargement…</p>'}
+      <div class="btns">${S.demo ? '<button class="btn" data-set="leave-demo">Quitter la démo</button>' : '<button class="btn" data-set="logout">Se déconnecter</button>'}</div>
+    </section>
+
+    <section class="card pad"><h2 class="sec">Lycées</h2>
+      <p class="muted small">Pour indiquer d'où vient un document (ton lycée, un autre lycée…).</p>
+      <div class="chips">${chipList(S.cfg.lycees, 'lycee')}</div>
+      <form class="inline-add" data-form="lycee"><input name="v" placeholder="Ajouter un lycée" autocomplete="off"><button class="btn">Ajouter</button></form>
+    </section>
+
+    <section class="card pad"><h2 class="sec">Années</h2>
+      <div class="chips">${chipList(S.cfg.years, 'year')}</div>
+      <form class="inline-add" data-form="year"><input name="v" placeholder="Ajouter une année (ex. MP*)" autocomplete="off"><button class="btn">Ajouter</button></form>
+    </section>
+
+    <section class="card pad"><h2 class="sec">Matières</h2>
+      <div class="subj-list">${S.cfg.subjects.map((s) => `<div class="subj-li">${mono(s, 'sm')}<span>${esc(s.name)}</span>
+        ${extra.some((x) => x.id === s.id) ? `<button class="icon-btn small" data-set="rm-subject" data-id="${s.id}" aria-label="Retirer">${I.x}</button>` : ''}</div>`).join('')}</div>
+      <form class="inline-add" data-form="subject"><input name="v" placeholder="Nouvelle matière" autocomplete="off"><button class="btn">Ajouter</button></form>
+    </section>
+
+    <section class="card pad"><h2 class="sec">Affichage</h2>
+      <div class="seg">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button data-set="theme" data-v="${v}" class="${theme === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </section>
+
+    <section class="card pad"><h2 class="sec">Synchronisation</h2>
+      <p class="muted small">Dossier OneDrive : <b>Applications/${esc(APP.rootFolder)}</b> (le seul accessible à l’app) ·${S.demo ? 'mode démo' : 'dernière synchro ' + fmtAgo(S.lastSync)}</p>
+      <div class="btns"><button class="btn" data-set="sync">${I.sync}<span>Synchroniser</span></button>
+      <button class="btn ghost" data-set="clear">Vider le cache local</button></div>
+    </section>
+
+    <section class="card pad"><h2 class="sec">Application</h2>
+      <p class="muted small">${APP.name} ${APP.version}</p>
+      ${S.installEvt ? '<div class="btns"><button class="btn primary" data-set="install">Installer l’application</button></div>' : ''}
+    </section>`;
+}
+
+// ======================================================================
+// Événements
+// ======================================================================
+async function onClick(e) {
+  const t = e.target;
+  if (t.closest('[data-add]')) { const r = route(); return openUpload([], r.name === 'browse' ? r.segs : null); }
+
+  const act = t.closest('[data-act]');
+  if (act) {
+    e.stopPropagation();
+    const f = act.dataset.id && S.tree.get(act.dataset.id);
+    switch (act.dataset.act) {
+      case 'menu': return f && fileMenu(f);
+      case 'fmenu': return f && folderMenu(f);
+      case 'download': return f && download(f);
+      case 'retry': return sync(true);
+      case 'sort': S.sort = S.sort === 'date' ? 'name' : 'date'; LS.set('sort', S.sort); return renderView();
+      case 'newfolder': return newFolder(route().segs || []);
+    }
+    return;
+  }
+
+  const set = t.closest('[data-set]');
+  if (set) return onSetting(set);
+
+  const open = t.closest('[data-open]');
+  if (open) { const f = S.tree.get(open.dataset.open); if (f) openFile(f); }
+}
+
+function onChange(e) {
+  const sel = e.target.closest('[data-filter]');
+  if (!sel) return;
+  const k = sel.dataset.filter;
+  if (k.startsWith('s:')) S.search[k.slice(2)] = sel.value;
+  else { S.filters[k] = sel.value; LS.set(k + '.filter', sel.value); }
+  render();
+}
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest('[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  const v = form.v.value.trim();
+  if (!v) return;
+  const kind = form.dataset.form;
+  try {
+    await S.meta.update((d) => {
+      const st = d.settings;
+      if (kind === 'lycee') st.lycees = uniq([...(st.lycees || []), v]);
+      if (kind === 'year') st.years = uniq([...(st.years || DEFAULT_YEARS), v]);
+      if (kind === 'subject') {
+        const list = st.extraSubjects || [];
+        if (![...SUBJECTS, ...list].some((s) => sameName(s.name, v))) {
+          list.push({ id: 'x-' + words(v).replace(/ /g, '-') + '-' + Date.now().toString(36), name: cleanName(v), short: cleanName(v),
+            abbr: v.slice(0, 2), color: SUBJECT_COLORS[(SUBJECTS.length + list.length) % SUBJECT_COLORS.length] });
+        }
+        st.extraSubjects = list;
+      }
+    });
+    S.cfg = buildCfg();
+    render();
+    toast('Ajouté');
+  } catch (err) { toast(err.message, { error: true }); }
+});
+
+const uniq = (a) => a.filter((x, i) => a.findIndex((y) => sameName(x, y)) === i);
+
+async function onSetting(el) {
+  const k = el.dataset.set;
+  try {
+    if (k === 'theme') { LS.set('theme', el.dataset.v === 'auto' ? null : el.dataset.v); applyTheme(); return render(); }
+    if (k === 'sync') return sync(true);
+    if (k === 'install' && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; return; }
+    if (k === 'leave-demo') { LS.set('mode', null); return location.reload(); }
+    if (k === 'logout') {
+      if (!(await confirmSheet({ title: 'Se déconnecter ?', text: 'Tes fichiers restent dans OneDrive. Ils seront de nouveau visibles à la prochaine connexion.', ok: 'Se déconnecter' }))) return;
+      await kvClear();
+      return S.auth.logout();
+    }
+    if (k === 'clear') { await kvClear(); return location.reload(); }
+    if (k === 'rm-lycee' || k === 'rm-year') {
+      const list = k === 'rm-lycee' ? S.cfg.lycees : S.cfg.years;
+      const v = list[+el.dataset.i];
+      await S.meta.update((d) => {
+        const key = k === 'rm-lycee' ? 'lycees' : 'years';
+        d.settings[key] = (d.settings[key] || (key === 'years' ? DEFAULT_YEARS : [])).filter((x) => x !== v);
+      });
+      S.cfg = buildCfg();
+      return render();
+    }
+    if (k === 'rm-subject') {
+      const s = subj(el.dataset.id);
+      if (S.tree.filesUnder([s.name]).length) return toast('Cette matière contient des fichiers : déplace-les d’abord.', { error: true });
+      await S.meta.update((d) => { d.settings.extraSubjects = (d.settings.extraSubjects || []).filter((x) => x.id !== s.id); });
+      S.cfg = buildCfg();
+      return render();
+    }
+  } catch (err) { toast(err.message, { error: true }); }
+}
+
+// ======================================================================
+// Actions sur les fichiers
+// ======================================================================
+function openFile(f) {
+  if (!f.webUrl) return toast('Fichier de démonstration : pas de contenu.');
+  window.open(f.webUrl, '_blank', 'noopener');
+}
+
+async function download(f) {
+  try {
+    const url = await S.drive.downloadUrl(f.id);
+    if (!url) return toast('Fichier de démonstration : pas de contenu.');
+    const a = document.createElement('a');
+    a.href = url; a.download = f.name; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) { toast(e.message, { error: true }); }
+}
+
+function fileMenu(f) {
+  const s = openSheet(`
+    <div class="sheet-head"><div class="menu-title">${thumb(f, 'small')}<div><h3>${esc(f.name)}</h3>
+      <p class="muted small">${esc(placeLabel(f))} · ${fmtSize(f.size)}</p></div></div>
+      <button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+    <div class="menu">
+      <button data-m="open">${I.open}<span>Ouvrir</span></button>
+      <button data-m="download">${I.download}<span>Télécharger</span></button>
+      <button data-m="link">${I.link}<span>Copier le lien OneDrive</span></button>
+      <button data-m="edit">${I.edit}<span>Renommer, déplacer, infos</span></button>
+      <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
+    </div>`);
+  hydrateThumbs(s);
+  s.addEventListener('click', async (e) => {
+    const m = e.target.closest('[data-m]')?.dataset.m;
+    if (!m) return;
+    if (m === 'open') { closeSheet(); openFile(f); }
+    if (m === 'download') { closeSheet(); download(f); }
+    if (m === 'link') {
+      closeSheet();
+      if (!f.webUrl) return toast('Pas de lien en mode démo.');
+      try { await navigator.clipboard.writeText(f.webUrl); toast('Lien copié (accessible à toi seul)'); }
+      catch { toast('Copie impossible', { error: true }); }
+    }
+    if (m === 'edit') openEdit(f);
+    if (m === 'delete') deleteItem(f);
+  });
+}
+
+function folderMenu(it) {
+  const s = openSheet(`
+    <div class="sheet-head"><div class="menu-title"><div class="thumb small fold">${I.folder}</div><div><h3>${esc(it.name)}</h3>
+      <p class="muted small">${plural(S.tree.filesUnder(S.tree.path(it.id)).length, 'fichier', 'fichiers')}</p></div></div>
+      <button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+    <div class="menu">
+      ${it.webUrl ? `<button data-m="open">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
+      <button data-m="rename">${I.edit}<span>Renommer</span></button>
+      <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
+    </div>`);
+  s.addEventListener('click', async (e) => {
+    const m = e.target.closest('[data-m]')?.dataset.m;
+    if (m === 'open') { closeSheet(); window.open(it.webUrl, '_blank', 'noopener'); }
+    if (m === 'rename') {
+      const name = await promptSheet({ title: 'Renommer le dossier', label: 'Nom', value: it.name, ok: 'Renommer' });
+      if (name && name !== it.name) run(() => S.drive.rename(it.id, cleanName(name)), 'Dossier renommé');
+    }
+    if (m === 'delete') deleteItem(it);
+  });
+}
+
+async function deleteItem(it) {
+  const n = it.folder ? S.tree.filesUnder(S.tree.path(it.id)).length : 0;
+  const ok = await confirmSheet({
+    title: `Supprimer « ${it.name} » ?`,
+    text: (it.folder && n ? `Ce dossier contient ${plural(n, 'fichier', 'fichiers')}. ` : '') + 'Tout part dans la corbeille OneDrive, récupérable pendant 30 jours.',
+    ok: 'Supprimer', danger: true,
+  });
+  if (ok) run(() => S.drive.remove(it.id), 'Supprimé (corbeille OneDrive)');
+}
+
+async function newFolder(segs) {
+  const name = await promptSheet({ title: 'Nouveau dossier', label: 'Nom du dossier', placeholder: 'ex. Chapitre 3 – Suites', ok: 'Créer' });
+  if (name) run(() => S.drive.ensureFolder([...segs, cleanName(name)]), 'Dossier créé');
+}
+
+async function run(fn, okMsg) {
+  try {
+    await fn();
+    await sync();
+    if (okMsg) toast(okMsg);
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+// ======================================================================
+// Formulaire de classement (ajout et modification)
+// ======================================================================
+const chip = (f, v, on, label) => `<button type="button" class="chip${on ? ' on' : ''}" data-f="${f}" data-v="${esc(v)}">${label}</button>`;
+
+function classFormHtml(st) {
+  const c = st.category && cat(st.category);
+  const row = (label, html) => `<div class="frow"><div class="flabel">${label}</div><div class="chips">${html}</div></div>`;
+  return [
+    row('Matière', S.cfg.subjects.map((s) => chip('subject', s.id, st.subject === s.id, `<i class="dot" ${tint(s)}></i>${esc(s.short)}`)).join('')),
+    row('Catégorie', CATEGORIES.map((x) => chip('category', x.id, st.category === x.id, esc(x.name))).join('')),
+    c && c.split ? row('Type', PARTS.map((p) => chip('part', p.id, (st.part || 'enonces') === p.id, esc(p.name))).join('')) : '',
+    row('Lycée', [chip('lycee', '', !st.lycee, 'Non précisé'), ...S.cfg.lycees.map((l) => chip('lycee', l, st.lycee === l, esc(l))),
+      `<button type="button" class="chip add" data-addlycee>${I.plus}<span>Lycée</span></button>`].join('')),
+    row('Année', [chip('year', '', !st.year, 'Non précisée'), ...S.cfg.years.map((y) => chip('year', y, st.year === y, esc(y)))].join('')),
+    st.sub.length ? `<div class="subpath">${I.folder}<span>Sous-dossier : <b>${esc(st.sub.join(' / '))}</b></span><button type="button" class="linkish" data-clearsub>Retirer</button></div>` : '',
+  ].join('');
+}
+
+function bindClassForm(el, st, onChange) {
+  el.addEventListener('click', (e) => {
+    const ch = e.target.closest('[data-f]');
+    if (ch) {
+      const f = ch.dataset.f;
+      const v = ch.dataset.v || null;
+      if (f === 'subject' || f === 'category' || f === 'part') {
+        st[f] = st[f] === v && f !== 'part' ? null : v;
+        st.sub = [];
+        st.raw = false;
+        const c = st.category && cat(st.category);
+        st.part = c && c.split ? st.part || 'enonces' : null;
+      } else st[f] = v || '';
+      st.touched = true;
+      return onChange();
+    }
+    if (e.target.closest('[data-clearsub]')) { st.sub = []; st.raw = false; return onChange(); }
+    const add = e.target.closest('[data-addlycee]');
+    if (add) {
+      const input = document.createElement('input');
+      input.className = 'chip-input';
+      input.placeholder = 'Nom du lycée, puis Entrée';
+      add.replaceWith(input);
+      input.focus();
+      input.addEventListener('keydown', async (ev) => {
+        if (ev.key === 'Escape') { ev.stopPropagation(); return onChange(); }
+        if (ev.key !== 'Enter') return;
+        ev.preventDefault();
+        const v = input.value.trim();
+        if (!v) return onChange();
+        input.disabled = true;
+        try {
+          await S.meta.update((d) => { d.settings.lycees = uniq([...(d.settings.lycees || []), v]); });
+          S.cfg = buildCfg();
+          st.lycee = S.cfg.lycees.find((l) => sameName(l, v)) || v;
+        } catch (err) { toast(err.message, { error: true }); }
+        onChange();
+      });
+      input.addEventListener('blur', () => { if (!input.value.trim()) setTimeout(onChange, 100); });
+    }
+  });
+}
+
+async function saveFileMeta(ids, st) {
+  const changed = ids.filter((id) => {
+    const m = fmeta(S.tree.get(id) || { id });
+    return (m.lycee || '') !== (st.lycee || '') || (m.year || '') !== (st.year || '');
+  });
+  if (!changed.length) return;
+  await S.meta.update((d) => {
+    for (const id of changed) {
+      const x = { ...(d.files[id] || {}) };
+      // Vide explicite ('') si la valeur venait de « chemins », pour pouvoir l'effacer.
+      const inherited = fmeta({ id }, true);
+      if (st.lycee) x.lycee = st.lycee; else if (inherited.lycee) x.lycee = ''; else delete x.lycee;
+      if (st.year) x.year = st.year; else if (inherited.year) x.year = ''; else delete x.year;
+      if (Object.keys(x).length) d.files[id] = x; else delete d.files[id];
+    }
+  });
+}
+
+// ======================================================================
+// Ajout de fichiers
+// ======================================================================
+function openUpload(files = [], ctxSegs = null) {
+  if (!S.drive) return;
+  const ctx = ctxSegs && ctxSegs.length ? classify(ctxSegs) : { sub: [] };
+  const lastL = LS.get('last.lycee', '');
+  const lastY = LS.get('last.year', '');
+  const up = {
+    files: [], busy: false, fromCtx: !!(ctx.subject || ctx.raw),
+    st: {
+      subject: ctx.subject || null, category: ctx.category || null, part: ctx.part || null,
+      sub: ctx.sub || [], raw: !!ctx.raw,
+      lycee: S.cfg.lycees.includes(lastL) ? lastL : '', year: S.cfg.years.includes(lastY) ? lastY : '',
+    },
+  };
+  if (up.st.category && cat(up.st.category).split && !up.st.part) up.st.part = 'enonces';
+  S.upload = up;
+
+  const touch = matchMedia('(pointer: coarse)').matches;
+  const s = openSheet(`
+    <div class="sheet-head"><h3>Ajouter des fichiers</h3><button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+    <div class="sheet-body">
+      <div class="pick" id="up-pick">
+        <div class="pick-txt">${I.upload}<span>${touch ? 'Choisis des fichiers ou prends une photo' : 'Glisse tes fichiers ici, ou'}</span></div>
+        <div class="btns">
+          <button type="button" class="btn" data-up="pick">Choisir des fichiers</button>
+          ${touch ? `<button type="button" class="btn" data-up="camera">${I.camera}<span>Photo</span></button>` : ''}
+        </div>
+        <input type="file" multiple hidden id="up-input">
+        <input type="file" accept="image/*" capture="environment" hidden id="up-cam">
+      </div>
+      <ul class="up-list" id="up-files"></ul>
+      <div class="form-grid" id="up-form"></div>
+    </div>
+    <div class="sheet-foot" id="up-foot"></div>`, { wide: true, onClose: () => { if (S.upload === up) S.upload = null; } });
+
+  const renderFiles = () => {
+    $('#up-files', s).innerHTML = up.files.map((f, i) => {
+      const e = extOf(f.name);
+      const state = f.status === 'done' ? `<span class="ok">${I.check}</span>`
+        : f.status === 'error' ? `<span class="err" title="${esc(f.err)}">Échec</span>`
+        : f.status === 'up' ? `<span class="bar"><i style="width:${Math.round(f.progress * 100)}%"></i></span>`
+        : `<button type="button" class="icon-btn small" data-rm="${i}" aria-label="Retirer">${I.x}</button>`;
+      return `<li class="up-item ${f.status}">
+        <span class="kind k-${kindOf(f.name)}">${esc(kindLabel(f.name))}</span>
+        <span class="up-namebox"><input class="up-name" data-i="${i}" value="${esc(baseOf(f.name))}" ${f.status === 'wait' || f.status === 'error' ? '' : 'disabled'} aria-label="Nom du fichier">${e ? `<span class="up-ext">.${esc(e)}</span>` : ''}</span>
+        <span class="up-size">${fmtSize(f.file.size)}</span>
+        <span class="up-state">${state}</span></li>`;
+    }).join('');
+    $('#up-pick', s).classList.toggle('compact', up.files.length > 0);
+  };
+  const renderForm = () => { $('#up-form', s).innerHTML = classFormHtml(up.st); };
+  const renderFoot = () => {
+    const dest = destSegs(up.st);
+    const n = up.files.filter((f) => f.status === 'wait' || f.status === 'error').length;
+    const ready = n && dest && (up.st.category || up.st.raw);
+    $('#up-foot', s).innerHTML = `
+      <div class="dest">${dest ? `${I.folder}<span>${esc([APP.rootFolder, ...dest].join(' › '))}</span>` : '<span class="muted">Choisis une matière et une catégorie</span>'}</div>
+      <div class="btns"><button type="button" class="btn" data-close>Annuler</button>
+      <button type="button" class="btn primary" data-up="send" ${ready && !up.busy ? '' : 'disabled'}>${up.busy ? 'Envoi…' : 'Envoyer' + (n ? ` (${n})` : '')}</button></div>`;
+  };
+  const renderAll = () => { renderFiles(); renderForm(); renderFoot(); };
+
+  up.add = (list) => {
+    const first = !up.files.length;
+    for (const file of list) up.files.push({ file, name: cleanName(file.name || 'Photo.jpg'), status: 'wait', progress: 0 });
+    if (first && up.files.length && !up.st.touched) {
+      const g = guess(up.files[0].name);
+      const st = up.st;
+      if (!up.fromCtx) {
+        if (g.subject) st.subject = g.subject;
+        if (g.category) st.category = g.category;
+      }
+      const c = st.category && cat(st.category);
+      if (c && c.split && g.part && !(up.fromCtx && st.part && ctx.part)) st.part = g.part;
+      if (c && !c.split) st.part = null;
+      if (g.year) st.year = g.year;
+      if (g.lycee) st.lycee = g.lycee;
+    }
+    renderAll();
+  };
+
+  bindClassForm($('#up-form', s), up.st, () => { renderForm(); renderFoot(); });
+
+  s.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-up]');
+    if (b?.dataset.up === 'pick') $('#up-input', s).click();
+    if (b?.dataset.up === 'camera') $('#up-cam', s).click();
+    if (b?.dataset.up === 'send') sendUpload(up, renderFiles, renderFoot);
+    const rm = e.target.closest('[data-rm]');
+    if (rm) { up.files.splice(+rm.dataset.rm, 1); renderFiles(); renderFoot(); }
+  });
+  s.addEventListener('input', (e) => {
+    if (!e.target.classList.contains('up-name')) return;
+    const f = up.files[+e.target.dataset.i];
+    const ext = extOf(f.name);
+    f.name = cleanName(e.target.value) + (ext ? '.' + ext : '');
+  });
+  for (const id of ['#up-input', '#up-cam']) {
+    $(id, s).addEventListener('change', (e) => { up.add([...e.target.files]); e.target.value = ''; });
+  }
+
+  renderAll();
+  if (files.length) up.add(files);
+}
+
+async function sendUpload(up, renderFiles, renderFoot) {
+  const dir = destSegs(up.st);
+  if (!dir || up.busy) return;
+  up.busy = true;
+  renderFoot();
+  const ids = [];
+  for (const f of up.files) {
+    if (f.status === 'done') continue;
+    f.status = 'up'; f.progress = 0;
+    renderFiles();
+    try {
+      const it = await S.drive.upload(dir, f.name, f.file, (p) => {
+        f.progress = p;
+        const bar = document.querySelectorAll('#up-files .up-item')[up.files.indexOf(f)]?.querySelector('.bar i');
+        if (bar) bar.style.width = Math.round(p * 100) + '%';
+      });
+      f.status = 'done';
+      ids.push(it.id);
+    } catch (e) {
+      f.status = 'error';
+      f.err = e.message;
+    }
+    renderFiles();
+  }
+  LS.set('last.lycee', up.st.lycee);
+  LS.set('last.year', up.st.year);
+  try { await saveFileMeta(ids, up.st); } catch (e) { toast('Fichiers envoyés, mais lycée/année non enregistrés : ' + e.message, { error: true }); }
+  await sync();
+  up.busy = false;
+  const failed = up.files.filter((f) => f.status === 'error').length;
+  if (!failed) {
+    closeSheet();
+    toast(`${plural(ids.length, 'fichier ajouté', 'fichiers ajoutés')}`, { action: 'Voir', onAction: () => { location.hash = hrefFor(dir); } });
+  } else {
+    renderFoot();
+    toast(`${plural(failed, 'fichier n’a pas pu être envoyé', 'fichiers n’ont pas pu être envoyés')}. Réessaie.`, { error: true });
+  }
+}
+
+// ======================================================================
+// Modification d'un fichier
+// ======================================================================
+function openEdit(f) {
+  const c = classify(dirOf(f));
+  const m = fmeta(f);
+  const st = { ...c, lycee: m.lycee || '', year: m.year || '' };
+  const ext = extOf(f.name);
+  const s = openSheet(`
+    <form id="edit-form">
+      <div class="sheet-head"><h3>Modifier</h3><button type="button" class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+      <div class="sheet-body">
+        <label class="field"><span>Nom</span><span class="namebox"><input name="name" value="${esc(ext ? baseOf(f.name) : f.name)}" required autocomplete="off">${ext ? `<span class="up-ext">.${esc(ext)}</span>` : ''}</span></label>
+        <div class="form-grid" id="ed-form"></div>
+      </div>
+      <div class="sheet-foot" id="ed-foot"></div>
+    </form>`, { wide: true });
+  let busy = false;
+  const renderForm = () => { $('#ed-form', s).innerHTML = classFormHtml(st); };
+  const renderFoot = () => {
+    const dest = destSegs(st) || dirOf(f);
+    $('#ed-foot', s).innerHTML = `<div class="dest">${I.folder}<span>${esc([APP.rootFolder, ...dest].join(' › '))}</span></div>
+      <div class="btns"><button type="button" class="btn" data-close>Annuler</button><button class="btn primary" ${busy ? 'disabled' : ''}>${busy ? 'Enregistrement…' : 'Enregistrer'}</button></div>`;
+  };
+  bindClassForm($('#ed-form', s), st, () => { renderForm(); renderFoot(); });
+  renderForm();
+  renderFoot();
+  $('#edit-form', s).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    renderFoot();
+    const name = cleanName(e.target.name.value) + (ext ? '.' + ext : '');
+    const oldDir = dirOf(f);
+    const newDir = destSegs(st) || oldDir;
+    try {
+      if (!sameSegs(newDir, oldDir)) {
+        const pid = await S.drive.ensureFolder(newDir);
+        await S.drive.move(f.id, pid, name !== f.name ? name : undefined);
+      } else if (name !== f.name) {
+        await S.drive.rename(f.id, name);
+      }
+      await saveFileMeta([f.id], st);
+      closeSheet();
+      await sync();
+      toast('Modifications enregistrées');
+    } catch (err) {
+      busy = false;
+      renderFoot();
+      toast(err.message, { error: true });
+    }
+  });
+}
+
+// ======================================================================
+// Miniatures (chargées à la demande, quand elles deviennent visibles)
+// ======================================================================
+let thumbActive = 0;
+S.thumbQueue = [];
+const io = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  for (const en of entries) if (en.isIntersecting) { io.unobserve(en.target); S.thumbQueue.push(en.target.dataset.thumb); }
+  pumpThumbs();
+}, { rootMargin: '300px' }) : null;
+
+function setThumb(el, url) {
+  if (!url) return;
+  el.style.backgroundImage = `url("${url}")`;
+  el.classList.add('has-img');
+}
+
+function hydrateThumbs(root) {
+  root.querySelectorAll('[data-thumb]').forEach((el) => {
+    const id = el.dataset.thumb;
+    if (S.thumbs.has(id)) setThumb(el, S.thumbs.get(id));
+    else if (io) io.observe(el);
+  });
+}
+
+function pumpThumbs() {
+  while (thumbActive < 4 && S.thumbQueue.length) {
+    const id = S.thumbQueue.shift();
+    if (S.thumbs.has(id)) { document.querySelectorAll(`[data-thumb="${id}"]`).forEach((el) => setThumb(el, S.thumbs.get(id))); continue; }
+    thumbActive++;
+    S.drive.thumbnail(id)
+      .then((u) => { S.thumbs.set(id, u); document.querySelectorAll(`[data-thumb="${id}"]`).forEach((el) => setThumb(el, u)); })
+      .catch(() => S.thumbs.set(id, null))
+      .finally(() => { thumbActive--; pumpThumbs(); });
+  }
+}
+
+// ======================================================================
+// Glisser-déposer, partage depuis Android, thème, mise à jour
+// ======================================================================
+function setupDragDrop() {
+  const dz = $('#dropzone');
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; depth++; dz.hidden = false; });
+  window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; if (--depth <= 0) { depth = 0; dz.hidden = true; } });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    dz.hidden = true;
+    const files = [...e.dataTransfer.files];
+    if (!files.length) return;
+    if (S.upload && !S.upload.busy) S.upload.add(files);
+    else if (!S.upload) { const r = route(); openUpload(files, r.name === 'browse' ? r.segs : null); }
+  });
+}
+
+async function openSharedInbox() {
+  try {
+    const cache = await caches.open('share-inbox');
+    const files = [];
+    for (const req of await cache.keys()) {
+      const res = await cache.match(req);
+      const blob = await res.blob();
+      const name = decodeURIComponent(res.headers.get('x-name') || 'Fichier');
+      files.push(new File([blob], name, { type: blob.type }));
+      await cache.delete(req);
+    }
+    if (files.length) openUpload(files);
+  } catch (e) { console.error(e); }
+}
+
+function applyTheme() {
+  const t = LS.get('theme', 'auto');
+  if (t === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+}
+
+function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => {
+        if (w.state === 'installed' && navigator.serviceWorker.controller) {
+          toast('Nouvelle version disponible', { action: 'Mettre à jour', ms: 15000, onAction: () => w.postMessage('skip') });
+        }
+      });
+    });
+  }).catch((e) => console.warn('SW', e));
+  // Recharger seulement lors d'une mise à jour (pas à la toute première installation).
+  let reloaded = !navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+}
+
+boot();

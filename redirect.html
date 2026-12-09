@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Connexion…</title>
+  <script src="vendor/msal-redirect-bridge.min.js"></script>
+</head>
+<body>
+  <script>
+    msalRedirectBridge.broadcastResponseToMainFrame().catch(function (e) {
+      console.error(e);
+      location.replace('./');
+    });
+  </script>
+</body>
+</html>

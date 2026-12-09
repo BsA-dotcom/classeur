@@ -1,0 +1,63 @@
+// Service worker : fonctionnement hors ligne + réception des fichiers partagés (Android).
+// Changer VERSION à chaque mise en ligne d'une nouvelle version.
+const VERSION = 'classeur-1.2.0';
+const SHELL = [
+  './', 'index.html', 'redirect.html', 'manifest.webmanifest', 'css/app.css',
+  'src/main.js', 'src/config.js', 'src/util.js', 'src/store.js', 'src/meta.js', 'src/auth.js',
+  'src/drive-graph.js', 'src/drive-demo.js', 'src/ui.js',
+  'vendor/msal-browser.min.js', 'vendor/msal-redirect-bridge.min.js',
+  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
+];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    for (const k of await caches.keys()) if (k !== VERSION && k !== 'share-inbox') await caches.delete(k);
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('message', (e) => { if (e.data === 'skip') self.skipWaiting(); });
+
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (url.origin !== location.origin) return; // OneDrive / Microsoft : jamais mis en cache
+
+  if (e.request.method === 'POST' && url.pathname.endsWith('/share')) {
+    e.respondWith(receiveShare(e.request));
+    return;
+  }
+  if (e.request.method !== 'GET') return;
+
+  // Application : réseau d'abord (toujours à jour), copie locale si hors ligne.
+  e.respondWith((async () => {
+    const cache = await caches.open(VERSION);
+    const nav = e.request.mode === 'navigate' && !url.pathname.endsWith('redirect.html');
+    const key = nav ? new URL('./', self.registration.scope).href : e.request;
+    try {
+      const r = await fetch(e.request, { cache: 'no-cache' });
+      if (r.ok && !r.redirected) cache.put(key, r.clone());
+      return r;
+    } catch {
+      return (await cache.match(key, { ignoreSearch: true })) || new Response('Hors ligne', { status: 503 });
+    }
+  })());
+});
+
+async function receiveShare(request) {
+  try {
+    const form = await request.formData();
+    const cache = await caches.open('share-inbox');
+    let i = 0;
+    for (const f of form.getAll('files')) {
+      if (!(f instanceof File)) continue;
+      await cache.put(`share/${Date.now()}-${i++}`, new Response(f, {
+        headers: { 'content-type': f.type || 'application/octet-stream', 'x-name': encodeURIComponent(f.name) },
+      }));
+    }
+  } catch (err) { /* rien à faire : l'app s'ouvrira sans fichier */ }
+  return Response.redirect(new URL('./?share=1', self.registration.scope).href, 303);
+}

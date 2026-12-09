@@ -1,0 +1,55 @@
+# Dossier Classeur : consignes pour les IA (Claude, ChatGPT, Codex…)
+
+Ce dossier (`OneDrive/Applications/Classeur`, sur le PC : `<dossier OneDrive>\Applications\Classeur`)
+est affiché par l'app « Classeur » (PC + téléphone). C'est le SEUL dossier que l'app peut lire ou modifier.
+L'app lit directement l'arborescence : tout ce que tu crées, déplaces ou renommes ici apparaît dans l'app
+en moins d'une minute. Tu peux réorganiser librement, en respectant les règles ci-dessous.
+
+## Arborescence
+
+```
+Classeur/
+  <Matière>/
+    Cours/
+    TD/       Énoncés/   Corrigés/
+    TP/       Énoncés/   Corrigés/
+    DL/       Énoncés/   Corrigés/
+    DS/       Énoncés/   Corrigés/
+    Colles/   Énoncés/   Corrigés/
+    Livres/
+    Ressources externes/
+    Autres/
+```
+
+- Matières reconnues (noms exacts des dossiers) : `Mathématiques`, `Physique`, `Chimie`,
+  `Sciences de l'ingénieur`, `Anglais`, `Français`, `Informatique`, `TIPE`, `Arabe`, `Général`.
+- Catégories (noms exacts) : `Cours`, `TD`, `TP`, `DL`, `DS`, `Colles`, `Livres`, `Ressources externes`, `Autres`.
+- Seuls TD, TP, DL, DS et Colles ont les sous-dossiers `Énoncés` et `Corrigés` (avec accents).
+- Sous-dossiers libres autorisés en dessous (ex. `Mathématiques/TD/Énoncés/Chapitre 3 - Suites/`).
+- Nouvelle matière : crée simplement un dossier à la racine de `Classeur` ; l'app l'affiche automatiquement.
+- Ne range rien en dehors de ce dossier : l'app ne le verrait pas.
+
+## Noms de fichiers
+
+Court et explicite, numéro en premier : `DL4 - Continuité uniforme.pdf`, `TD2 - Corrigé.pdf`,
+`Ch3 - Suites réelles.pdf`. Pas de caractères `" * : < > ? / \ | # %`.
+
+## Lycée et année (facultatif)
+
+Stockés dans `.classeur/donnees.json`. Pour les renseigner, ajoute ou complète la clé `"chemins"`
+(chemin relatif au dossier Classeur) sans toucher au reste du fichier :
+
+```json
+"chemins": {
+  "Mathématiques/DL/Énoncés/DL4 - Continuité uniforme.pdf": { "lycee": "Mon lycée", "year": "MPSI" }
+}
+```
+
+Les valeurs de `lycee` doivent faire partie de `settings.lycees`, et `year` de `settings.years`
+(par défaut `MPSI`, `MP`). Si tu déplaces ou renommes un fichier, mets son chemin à jour ici.
+
+## À ne pas faire
+
+- Ne supprime pas et ne renomme pas `.classeur/`, `AGENTS.md`, `CLAUDE.md`.
+- Ne supprime rien définitivement sans l'accord de l'utilisateur.
+- Ne renomme pas un dossier de matière ou de catégorie sans le lui demander.
