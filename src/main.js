@@ -6,6 +6,7 @@ import { createAuth } from './auth.js';
 import { GraphDrive } from './drive-graph.js';
 import { DemoDrive } from './drive-demo.js';
 import { I, toast, openSheet, closeSheet, confirmSheet, promptSheet } from './ui.js';
+import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LS = {
@@ -164,7 +165,14 @@ async function start(drive, key, shared) {
   S.cfg = buildCfg();
   mountShell();
   render();
-  window.addEventListener('hashchange', () => { S.thumbQueue = []; render(); window.scrollTo(0, 0); });
+  window.addEventListener('hashchange', () => {
+    if (route().name === 'file') return render();
+    const wasViewing = viewerOpen();
+    closeViewer();
+    // Retour depuis la visionneuse : la page en dessous est intacte (même défilement).
+    if (wasViewing && location.hash === S.viewHash) return;
+    S.thumbQueue = []; render(); window.scrollTo(0, 0);
+  });
   setupDragDrop();
   if (shared) openSharedInbox();
   await sync(true);
@@ -324,6 +332,7 @@ function route() {
   const [head, ...rest] = h.split('/');
   if (head === 'b') return { name: 'browse', segs: rest.filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } }) };
   if (['recent', 'search', 'settings'].includes(head)) return { name: head };
+  if (head === 'f' && rest[0]) { try { return { name: 'file', id: decodeURIComponent(rest[0]) }; } catch {} }
   return { name: 'home' };
 }
 
@@ -331,17 +340,21 @@ function render() {
   if (!S.cfg || !$('#view')) return;
   S.renderedVersion = S.tree.version;
   S.cfg = buildCfg();
-  const r = route();
+  let r = route();
+  if (r.name === 'file') {
+    openViewerFor(r.id);
+    if ($('#view').childElementCount) return; // la page sous la visionneuse ne bouge pas
+    r = { name: 'home' };
+  } else S.viewHash = location.hash;
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === r.name));
   $('#back').classList.toggle('show', r.name !== 'home');
   if (r.name !== 'search' && S.search.q) { S.search.q = ''; $('#q').value = ''; }
   renderSide(r);
-  renderView();
+  renderView(r);
   setSyncUI(!!S.syncing);
 }
 
-function renderView() {
-  const r = route();
+function renderView(r = route()) {
   const v = $('#view');
   io?.disconnect();
   S.thumbQueue = [];
@@ -760,9 +773,26 @@ async function onSetting(el) {
 // ======================================================================
 // Actions sur les fichiers
 // ======================================================================
+// Les fichiers s'ouvrent dans l'app (visionneuse intégrée), pas dans OneDrive.
 function openFile(f) {
-  if (!f.webUrl) return toast('Fichier de démonstration : pas de contenu.');
-  window.open(f.webUrl, '_blank', 'noopener');
+  location.hash = '#/f/' + encodeURIComponent(f.id);
+}
+
+function openViewerFor(id) {
+  const f = S.tree.get(id);
+  if (!f || f.folder) {
+    if (!S.tree.items.size || S.syncing) return; // pas encore chargé : réessayé après la synchro
+    // Fichier supprimé ou introuvable : on revient à la page précédente.
+    if (viewerOpen()) return leaveViewer();
+    return location.replace('#/');
+  }
+  if (viewerFileId() === id) return;
+  showViewer(f, { drive: S.drive, place: placeLabel, onMenu: fileMenu, onDownload: download, onClose: leaveViewer });
+}
+
+function leaveViewer() {
+  if (S.viewHash !== undefined) history.back();
+  else location.hash = '#/';
 }
 
 async function download(f) {
@@ -781,7 +811,8 @@ function fileMenu(f) {
       <p class="muted small">${esc(placeLabel(f))} · ${fmtSize(f.size)}</p></div></div>
       <button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
     <div class="menu">
-      <button data-m="open">${I.open}<span>Ouvrir</span></button>
+      ${viewerFileId() === f.id ? '' : `<button data-m="open">${I.eye}<span>Ouvrir</span></button>`}
+      ${f.webUrl && !S.demo ? `<button data-m="onedrive">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
       <button data-m="download">${I.download}<span>Télécharger</span></button>
       <button data-m="link">${I.link}<span>Copier le lien OneDrive</span></button>
       <button data-m="edit">${I.edit}<span>Renommer, déplacer, infos</span></button>
@@ -791,7 +822,8 @@ function fileMenu(f) {
   s.addEventListener('click', async (e) => {
     const m = e.target.closest('[data-m]')?.dataset.m;
     if (!m) return;
-    if (m === 'open') { closeSheet(); openFile(f); }
+    if (m === 'open') { closeSheet(); setTimeout(() => openFile(f), 50); }
+    if (m === 'onedrive') { closeSheet(); window.open(f.webUrl, '_blank', 'noopener'); }
     if (m === 'download') { closeSheet(); download(f); }
     if (m === 'link') {
       closeSheet();

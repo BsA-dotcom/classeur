@@ -117,6 +117,7 @@ export class DemoDrive {
 
   async thumbnail(id) { const b = this.blobs.get(id); return b && b.image ? b.url : null; }
   async downloadUrl(id) { return this.blobs.get(id)?.url || null; }
+  async blob(id) { const u = this.blobs.get(id)?.url; return u ? (await fetch(u)).blob() : null; }
 
   async readJson(segs) {
     const k = segs.join('/');

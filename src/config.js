@@ -4,7 +4,7 @@
 
 export const APP = {
   name: 'Classeur',
-  version: '1.2.1',
+  version: '1.3.0',
   // Identifiant de l'application enregistrée sur Azure (portal.azure.com > App registrations).
   // Laisser vide : l'app le demandera au premier lancement.
   clientId: 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8',

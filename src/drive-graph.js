@@ -155,9 +155,9 @@ export class GraphDrive {
 
   remove(id) { return this.req('DELETE', `/me/drive/items/${id}`); }
 
-  async thumbnail(id) {
+  async thumbnail(id, size = 'medium') {
     try {
-      const t = await this.req('GET', `/me/drive/items/${id}/thumbnails/0/medium`);
+      const t = await this.req('GET', `/me/drive/items/${id}/thumbnails/0/${size}`);
       return t.url || null;
     } catch { return null; }
   }
@@ -165,6 +165,38 @@ export class GraphDrive {
   async downloadUrl(id) {
     const it = await this.req('GET', `/me/drive/items/${id}`);
     return it['@microsoft.graph.downloadUrl'];
+  }
+
+  // Contenu du fichier, pour l'afficher dans l'app. format = 'pdf' : conversion par OneDrive
+  // (Word, PowerPoint, Excel…).
+  async blob(id, format, onProgress) {
+    let r;
+    try {
+      if (format) {
+        r = await fetch(`${G}/me/drive/items/${id}/content?format=${format}`, {
+          headers: { Authorization: 'Bearer ' + (await this.auth.token()) },
+        });
+      } else {
+        r = await fetch(await this.downloadUrl(id));
+      }
+    } catch (e) {
+      if (e.status) throw e;
+      throw Object.assign(new Error('Connexion impossible'), { offline: true });
+    }
+    if (!r.ok) throw Object.assign(new Error(`Erreur OneDrive (${r.status})`), { status: r.status });
+    const total = Number(r.headers.get('content-length')) || 0;
+    if (!r.body || !total || !onProgress) return r.blob();
+    const reader = r.body.getReader();
+    const parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      onProgress(got / total);
+    }
+    return new Blob(parts, { type: r.headers.get('content-type') || '' });
   }
 
   async readJson(segs) {
