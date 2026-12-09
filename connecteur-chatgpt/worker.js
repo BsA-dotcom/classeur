@@ -12,7 +12,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 
 const SUBJECTS = ['Mathématiques', 'Physique', 'Chimie', "Sciences de l'ingénieur", 'Anglais', 'Français', 'Informatique', 'TIPE', 'Arabe', 'Général'];
 const CATS = ['Cours', 'TD', 'TP', 'DL', 'DS', 'Colles', 'Livres', 'Ressources externes', 'Autres'];
@@ -321,9 +321,30 @@ async function fetchSource(a) {
   return { buf, name, type: r.headers.get('content-type') || 'application/octet-stream' };
 }
 
-async function sha1(buf) {
+// Empreintes du contenu, comparables à celles que OneDrive donne pour ses fichiers
+// (quickXorHash sur OneDrive personnel, sha1Hash parfois).
+async function hashOf(buf) {
   const h = new Uint8Array(await crypto.subtle.digest('SHA-1', buf));
-  return [...h].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return { sha1: [...h].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase(), qx: quickXor(buf) };
+}
+function quickXor(buf) {
+  const u = new Uint8Array(buf), D = 1760, data = new Uint8Array(D);
+  for (let i = 0, j = 0; i < u.length; i++) { data[j] ^= u[i]; if (++j === D) j = 0; }
+  const h = new Uint8Array(20);
+  for (let i = 0; i < D; i++) {
+    const sh = (i * 11) % 160, sb = sh >> 3, sv = data[i] << (sh & 7);
+    h[sb] ^= sv & 255; h[(sb + 1) % 20] ^= (sv >> 8) & 255;
+  }
+  let n = BigInt(u.length);
+  for (let i = 0; i < 8; i++) { h[12 + i] ^= Number(n & 255n); n >>= 8n; }
+  return btoa(String.fromCharCode(...h));
+}
+// true / false si OneDrive donne une empreinte comparable, null sinon.
+function sameContent(item, h) {
+  const x = item?.file?.hashes || {};
+  if (x.quickXorHash) return x.quickXorHash === h.qx;
+  if (x.sha1Hash) return x.sha1Hash.toUpperCase() === h.sha1;
+  return null;
 }
 
 const latin1 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; };
@@ -597,7 +618,7 @@ const TOOLS = [
       const existing = await g.item(target).catch((e) => { if (e.status === 404) return null; throw e; });
       if (existing) {
         if (existing.folder) throw new Error(`« ${target} » est un dossier`);
-        const same = existing.file?.hashes?.sha1Hash?.toUpperCase() === await sha1(src.buf);
+        const same = sameContent(existing, await hashOf(src.buf)) === true;
         throw new Error(same
           ? `Ce fichier est déjà dans le Classeur, identique : ${target}. Rien à faire.`
           : `Un fichier « ${name} » existe déjà dans ${split(a.dossier).join('/') || 'la racine'}. Rien n'a été créé. Pour le mettre à jour en gardant son nom et ses infos, utilise « remplacer_fichier » avec le chemin « ${target} ». Sinon, choisis un autre nom.`);
@@ -631,8 +652,8 @@ const TOOLS = [
 
       // 1. Vérification de la nouvelle version, avant de toucher à quoi que ce soit.
       const chk = checkContent(old.name, src.buf);
-      const newHash = await sha1(src.buf);
-      if (old.file?.hashes?.sha1Hash?.toUpperCase() === newHash) return `Aucun changement : la nouvelle version est identique à ${path}.`;
+      const newHash = await hashOf(src.buf);
+      if (sameContent(old, newHash) === true) return `Aucun changement : la nouvelle version est identique à ${path}.`;
 
       // 2. Copie de l'ancienne version (filet de sécurité, en plus de l'historique OneDrive).
       let backup = null;
@@ -650,14 +671,13 @@ const TOOLS = [
       try {
         await uploadInto(g, old.id, src.buf, old.file?.mimeType || src.type, old.eTag);
         after = await g.req('GET', `/me/drive/items/${old.id}`);
-        const afterSha = after.file?.hashes?.sha1Hash?.toUpperCase();
-        if (after.size !== src.buf.byteLength || (afterSha && afterSha !== newHash)) throw new Error('contrôle après envoi échoué (taille ou empreinte différente)');
+        if (after.size !== src.buf.byteLength || sameContent(after, newHash) === false) throw new Error('contrôle après envoi échoué (taille ou empreinte différente)');
         if (after.name !== old.name || after.parentReference?.id !== old.parentReference?.id) throw new Error('nom ou emplacement modifié de façon inattendue');
       } catch (err) {
         if (err.status === 412) throw new Error('Le fichier a été modifié entre-temps (dans l\'app ou ailleurs) : remplacement annulé, rien n\'a changé. Relis-le puis réessaie.');
         const now = await g.req('GET', `/me/drive/items/${old.id}`).catch(() => null);
-        const oldSha = old.file?.hashes?.sha1Hash?.toUpperCase();
-        const changed = !now || now.size !== old.size || (oldSha && now.file?.hashes?.sha1Hash?.toUpperCase() !== oldSha);
+        const oh = old.file?.hashes || {}, nh = now?.file?.hashes || {};
+        const changed = !now || now.size !== old.size || (oh.quickXorHash ? nh.quickXorHash !== oh.quickXorHash : oh.sha1Hash ? nh.sha1Hash !== oh.sha1Hash : now.eTag !== old.eTag);
         if (!changed) throw new Error(`Échec du remplacement (${err.message}). L'ancienne version est intacte.`);
         try {
           if (backup) await uploadInto(g, old.id, backup, old.file?.mimeType);
