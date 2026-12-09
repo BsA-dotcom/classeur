@@ -12,7 +12,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 const SUBJECTS = ['Mathématiques', 'Physique', 'Chimie', "Sciences de l'ingénieur", 'Anglais', 'Français', 'Informatique', 'TIPE', 'Arabe', 'Général'];
 const CATS = ['Cours', 'TD', 'TP', 'DL', 'DS', 'Colles', 'Livres', 'Ressources externes', 'Autres'];
@@ -32,6 +32,7 @@ Arborescence : <Matière>/<Catégorie>/… avec
 
 Chemins : toujours relatifs au dossier Classeur, séparés par « / » (ex. « Mathématiques/DL/Énoncés »). Chaîne vide = racine.
 Avant de réorganiser, regarde l'arborescence. Pour un rangement important, propose le plan à l'utilisateur avant d'agir.
+Fichiers : « ajouter_fichier » crée un nouveau fichier et refuse un nom déjà pris ; pour mettre à jour un fichier existant (ex. le PDF évolutif d'un chapitre, un seul par chapitre), utilise « remplacer_fichier » : même nom, même chemin, mêmes infos.
 La suppression met à la corbeille OneDrive (récupérable 30 jours) : demande toujours confirmation avant.`;
 
 // ---------------------------------------------------------------- HTTP
@@ -304,6 +305,118 @@ async function movePathMeta(g, from, to) {
   });
 }
 
+// ---------------------------------------------------------------- Fichiers : téléchargement, contrôle, envoi
+// Récupère le fichier joint par l'utilisateur (ChatGPT) ou l'adresse web, en vérifiant qu'il est arrivé en entier.
+async function fetchSource(a) {
+  const src = a.fichier?.download_url || a.fichier?.url || (typeof a.fichier === 'string' ? a.fichier : null) || a.url;
+  if (!src || !/^https:\/\//i.test(src)) throw new Error('Il faut un fichier joint ou une adresse https');
+  const r = await fetch(src);
+  if (!r.ok) throw new Error('Téléchargement du fichier impossible (' + r.status + ')');
+  const buf = await r.arrayBuffer();
+  const len = Number(r.headers.get('content-length'));
+  if (len && !r.headers.get('content-encoding') && len !== buf.byteLength) throw new Error(`Fichier reçu incomplet (${fmt(buf.byteLength)} sur ${fmt(len)})`);
+  const cd = r.headers.get('content-disposition') || '';
+  const m = cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
+  const name = m ? decodeURIComponent(m[1] || m[2]) : decodeURIComponent(new URL(src).pathname.split('/').pop() || 'Fichier');
+  return { buf, name, type: r.headers.get('content-type') || 'application/octet-stream' };
+}
+
+async function sha1(buf) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-1', buf));
+  return [...h].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+const latin1 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; };
+const extOf = (n) => (/\.([a-z0-9]+)$/i.exec(n || '')?.[1] || '').toLowerCase();
+const MAGIC = {
+  pdf: (u) => latin1(u.subarray(0, 1024)).includes('%PDF-'),
+  png: (u) => u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47,
+  jpg: (u) => u[0] === 0xff && u[1] === 0xd8,
+  zip: (u) => u[0] === 0x50 && u[1] === 0x4b,
+};
+MAGIC.jpeg = MAGIC.jpg;
+for (const e of ['docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'ipynb_zip']) MAGIC[e] = MAGIC.zip;
+
+// Structure d'un PDF : en-tête, fin de fichier (%%EOF), table des objets à l'endroit annoncé.
+// Repère les fichiers tronqués ou corrompus. Renvoie le nombre de pages quand il est lisible.
+function checkPdf(u) {
+  const name = 'Le nouveau PDF';
+  if (u.length < 64) throw new Error(`${name} est vide ou presque (${u.length} o)`);
+  if (!MAGIC.pdf(u)) throw new Error(`${name} n'est pas un PDF (en-tête %PDF absent)`);
+  const tail = latin1(u.subarray(Math.max(0, u.length - 4096)));
+  if (!tail.includes('%%EOF')) throw new Error(`${name} est tronqué (fin de fichier %%EOF absente)`);
+  const sx = /startxref\s+(\d+)\s+%%EOF[^]*$/.exec(tail);
+  if (!sx) throw new Error(`${name} est corrompu (startxref absent)`);
+  const off = Number(sx[1]);
+  if (!(off > 0 && off < u.length)) throw new Error(`${name} est corrompu (table des objets hors du fichier)`);
+  const at = latin1(u.subarray(off, off + 64));
+  if (!/^\s*(xref|\d+\s+\d+\s+obj)/.test(at)) throw new Error(`${name} est corrompu (table des objets introuvable à l'endroit annoncé)`);
+  let pages = null;
+  if (u.length <= 30_000_000) {
+    const s = latin1(u);
+    const n = (s.match(/\/Type\s*\/Page(?![a-zA-Z])/g) || []).length;
+    if (n) pages = n;
+    else { const c = /\/Type\s*\/Pages\b[^>]*?\/Count\s+(\d+)/.exec(s) || /\/Count\s+(\d+)[^>]*?\/Type\s*\/Pages\b/.exec(s); if (c) pages = Number(c[1]); }
+    if (/\/Encrypt\b/.test(tail)) return { pages, chiffre: true };
+  }
+  return { pages };
+}
+
+// Contrôle le contenu avant tout envoi. `name` = nom final dans le Classeur.
+function checkContent(name, buf) {
+  const u = new Uint8Array(buf);
+  if (!u.length) throw new Error('Le fichier reçu est vide');
+  const ext = extOf(name);
+  if (ext === 'pdf') return checkPdf(u);
+  if (MAGIC[ext] && !MAGIC[ext](u)) throw new Error(`Le nouveau fichier ne correspond pas à un .${ext} (contenu d'un autre type ou corrompu)`);
+  return {};
+}
+
+// Nouveau fichier : échoue si le nom existe déjà (jamais de doublon « nom 1.pdf »).
+async function uploadNew(g, target, buf, type) {
+  if (buf.byteLength <= 4_000_000) {
+    return g.req('PUT', g.url(target) + '/content?@microsoft.graph.conflictBehavior=fail', { body: buf, headers: { 'Content-Type': type } });
+  }
+  const s = await g.req('POST', g.url(target) + '/createUploadSession', { body: { item: { '@microsoft.graph.conflictBehavior': 'fail' } } });
+  return sendChunks(s.uploadUrl, buf);
+}
+
+// Remplace le contenu d'un élément existant (même identifiant). Avec `ifMatch`, échoue (412)
+// si le fichier a changé depuis sa lecture. Le contenu n'est modifié qu'une fois l'envoi complet.
+async function uploadInto(g, id, buf, type, ifMatch) {
+  const cond = ifMatch ? { 'If-Match': ifMatch } : {};
+  if (buf.byteLength <= 4_000_000) {
+    return g.req('PUT', `/me/drive/items/${id}/content`, { body: buf, headers: { 'Content-Type': type || 'application/octet-stream', ...cond } });
+  }
+  const s = await g.req('POST', `/me/drive/items/${id}/createUploadSession`, { body: { item: { '@microsoft.graph.conflictBehavior': 'replace' } }, headers: cond });
+  return sendChunks(s.uploadUrl, buf);
+}
+
+async function sendChunks(uploadUrl, buf) {
+  const CH = 320 * 1024 * 20;
+  let it;
+  try {
+    for (let off = 0; off < buf.byteLength; off += CH) {
+      const end = Math.min(off + CH, buf.byteLength);
+      const res = await fetch(uploadUrl, { method: 'PUT', body: buf.slice(off, end), headers: { 'Content-Range': `bytes ${off}-${end - 1}/${buf.byteLength}` } });
+      if (!res.ok && res.status !== 202) throw Object.assign(new Error('Envoi interrompu (' + res.status + ')'), { status: res.status === 409 ? 409 : res.status === 412 ? 412 : undefined });
+      if (end === buf.byteLength) it = await res.json();
+    }
+  } catch (e) {
+    await fetch(uploadUrl, { method: 'DELETE' }).catch(() => {}); // abandon : rien n'est écrit
+    throw e;
+  }
+  return it;
+}
+
+// Dernier recours : remet la version précédente depuis l'historique OneDrive.
+async function restorePrevious(g, id) {
+  const v = await g.req('GET', `/me/drive/items/${id}/versions`);
+  const prev = v.value?.[1];
+  if (!prev) throw new Error('Aucune version précédente');
+  await g.req('POST', `/me/drive/items/${id}/versions/${prev.id}/restoreVersion`);
+}
+
 // ---------------------------------------------------------------- Outils
 const pathProp = (desc) => ({ type: 'string', description: desc });
 const RO = { readOnlyHint: true, openWorldHint: false };
@@ -466,7 +579,7 @@ const TOOLS = [
   {
     name: 'ajouter_fichier',
     title: 'Ajouter un fichier',
-    description: 'Ajoute dans le Classeur un fichier envoyé par l\'utilisateur dans la conversation (PDF, image, Word…) ou un fichier accessible par une adresse web. Range-le directement au bon endroit.',
+    description: 'Ajoute dans le Classeur un NOUVEAU fichier envoyé par l\'utilisateur dans la conversation (PDF, image, Word…) ou accessible par une adresse web. Si un fichier du même nom existe déjà à cet endroit, rien n\'est créé (pas de doublon) : pour mettre à jour ce fichier, utilise « remplacer_fichier » ; sinon choisis un autre nom.',
     inputSchema: { type: 'object', required: ['dossier'], properties: {
       fichier: { type: 'object', description: 'Fichier joint par l\'utilisateur dans la conversation.', properties: { download_url: { type: 'string' }, file_id: { type: 'string' } } },
       url: { type: 'string', description: 'Ou : adresse web (https) du fichier à récupérer.' },
@@ -476,36 +589,93 @@ const TOOLS = [
     _meta: { 'openai/fileParams': ['fichier'] },
     annotations: { ...WR, openWorldHint: true },
     async run(g, a) {
-      const src = a.fichier?.download_url || a.fichier?.url || (typeof a.fichier === 'string' ? a.fichier : null) || a.url;
-      if (!src || !/^https:\/\//i.test(src)) throw new Error('Il faut un fichier joint ou une adresse https');
       if (PROTECTED(a.dossier)) throw new Error('Destination protégée');
       split(a.dossier).forEach(checkName);
-      const r = await fetch(src);
-      if (!r.ok) throw new Error('Téléchargement du fichier impossible (' + r.status + ')');
-      let name = a.nom;
-      if (!name) {
-        const cd = r.headers.get('content-disposition') || '';
-        const m = cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
-        name = m ? decodeURIComponent(m[1] || m[2]) : decodeURIComponent(new URL(src).pathname.split('/').pop() || 'Fichier');
-      }
-      name = checkName(name.replace(BAD, ' ').trim());
-      const buf = await r.arrayBuffer();
-      if (split(a.dossier).length) await g.ensureFolder(a.dossier);
+      const src = await fetchSource(a);
+      const name = checkName((a.nom || src.name).replace(BAD, ' ').trim());
       const target = join(a.dossier, name);
-      let it;
-      if (buf.byteLength <= 4_000_000) {
-        it = await g.req('PUT', g.url(target) + '/content?@microsoft.graph.conflictBehavior=rename', { body: buf, headers: { 'Content-Type': r.headers.get('content-type') || 'application/octet-stream' } });
-      } else {
-        const s = await g.req('POST', g.url(target) + '/createUploadSession', { body: { item: { '@microsoft.graph.conflictBehavior': 'rename' } } });
-        const CH = 320 * 1024 * 20;
-        for (let off = 0; off < buf.byteLength; off += CH) {
-          const end = Math.min(off + CH, buf.byteLength);
-          const res = await fetch(s.uploadUrl, { method: 'PUT', body: buf.slice(off, end), headers: { 'Content-Range': `bytes ${off}-${end - 1}/${buf.byteLength}` } });
-          if (!res.ok && res.status !== 202) throw new Error('Envoi interrompu (' + res.status + ')');
-          if (end === buf.byteLength) it = await res.json();
-        }
+      const existing = await g.item(target).catch((e) => { if (e.status === 404) return null; throw e; });
+      if (existing) {
+        if (existing.folder) throw new Error(`« ${target} » est un dossier`);
+        const same = existing.file?.hashes?.sha1Hash?.toUpperCase() === await sha1(src.buf);
+        throw new Error(same
+          ? `Ce fichier est déjà dans le Classeur, identique : ${target}. Rien à faire.`
+          : `Un fichier « ${name} » existe déjà dans ${split(a.dossier).join('/') || 'la racine'}. Rien n'a été créé. Pour le mettre à jour en gardant son nom et ses infos, utilise « remplacer_fichier » avec le chemin « ${target} ». Sinon, choisis un autre nom.`);
       }
-      return `Fichier ajouté : ${join(a.dossier, it.name)} (${fmt(it.size)})`;
+      const chk = checkContent(name, src.buf);
+      if (split(a.dossier).length) await g.ensureFolder(a.dossier);
+      const it = await uploadNew(g, target, src.buf, src.type).catch((e) => {
+        if (e.status === 409) throw new Error(`Un fichier « ${name} » vient d'apparaître à cet endroit. Rien n'a été créé : utilise « remplacer_fichier ».`);
+        throw e;
+      });
+      return `Fichier ajouté : ${target} (${fmt(it.size)}${chk.pages ? `, ${chk.pages} pages` : ''})`;
+    },
+  },
+  {
+    name: 'remplacer_fichier',
+    title: 'Remplacer un fichier',
+    description: 'Met à jour un fichier EXISTANT du Classeur (ex. le PDF évolutif d\'un chapitre) avec une nouvelle version jointe ou accessible par une adresse web, en gardant exactement son chemin, son nom et ses infos (lycée, année). La nouvelle version est vérifiée avant (fichier complet, même type, PDF lisible) ; en cas de problème, l\'ancienne version est conservée ou restaurée. L\'historique des versions OneDrive garde aussi les anciennes versions.',
+    inputSchema: { type: 'object', required: ['chemin'], properties: {
+      chemin: pathProp('Chemin du fichier existant à mettre à jour, ex. « Mathématiques/Cours/Ch. 06 Suites réelles/Ch. 06 - Suites réelles.pdf ».'),
+      fichier: { type: 'object', description: 'Nouvelle version, jointe par l\'utilisateur dans la conversation.', properties: { download_url: { type: 'string' }, file_id: { type: 'string' } } },
+      url: { type: 'string', description: 'Ou : adresse web (https) de la nouvelle version.' },
+    } },
+    _meta: { 'openai/fileParams': ['fichier'] },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    async run(g, a) {
+      guard(a.chemin, 'remplacer');
+      const path = split(a.chemin).join('/');
+      const old = await g.item(path);
+      if (old.folder) throw new Error('C\'est un dossier, pas un fichier');
+      const src = await fetchSource(a);
+
+      // 1. Vérification de la nouvelle version, avant de toucher à quoi que ce soit.
+      const chk = checkContent(old.name, src.buf);
+      const newHash = await sha1(src.buf);
+      if (old.file?.hashes?.sha1Hash?.toUpperCase() === newHash) return `Aucun changement : la nouvelle version est identique à ${path}.`;
+
+      // 2. Copie de l'ancienne version (filet de sécurité, en plus de l'historique OneDrive).
+      let backup = null;
+      let oldPages = null;
+      if (old.size <= 60_000_000) {
+        const r = await fetch(old['@microsoft.graph.downloadUrl']);
+        if (!r.ok) throw new Error('Lecture de l\'ancienne version impossible : remplacement annulé, rien n\'a changé');
+        backup = await r.arrayBuffer();
+        if (backup.byteLength !== old.size) throw new Error('Ancienne version lue incomplète : remplacement annulé, rien n\'a changé');
+        if (extOf(old.name) === 'pdf') { try { oldPages = checkPdf(new Uint8Array(backup)).pages; } catch {} }
+      }
+
+      // 3. Remplacement du contenu du même élément : même identifiant, donc même nom, même chemin, mêmes infos.
+      let after;
+      try {
+        await uploadInto(g, old.id, src.buf, old.file?.mimeType || src.type, old.eTag);
+        after = await g.req('GET', `/me/drive/items/${old.id}`);
+        const afterSha = after.file?.hashes?.sha1Hash?.toUpperCase();
+        if (after.size !== src.buf.byteLength || (afterSha && afterSha !== newHash)) throw new Error('contrôle après envoi échoué (taille ou empreinte différente)');
+        if (after.name !== old.name || after.parentReference?.id !== old.parentReference?.id) throw new Error('nom ou emplacement modifié de façon inattendue');
+      } catch (err) {
+        if (err.status === 412) throw new Error('Le fichier a été modifié entre-temps (dans l\'app ou ailleurs) : remplacement annulé, rien n\'a changé. Relis-le puis réessaie.');
+        const now = await g.req('GET', `/me/drive/items/${old.id}`).catch(() => null);
+        const oldSha = old.file?.hashes?.sha1Hash?.toUpperCase();
+        const changed = !now || now.size !== old.size || (oldSha && now.file?.hashes?.sha1Hash?.toUpperCase() !== oldSha);
+        if (!changed) throw new Error(`Échec du remplacement (${err.message}). L'ancienne version est intacte.`);
+        try {
+          if (backup) await uploadInto(g, old.id, backup, old.file?.mimeType);
+          else await restorePrevious(g, old.id);
+        } catch {
+          throw new Error(`Échec du remplacement (${err.message}) et de la restauration automatique. L'ancienne version reste récupérable dans l'historique des versions OneDrive de « ${path} ».`);
+        }
+        throw new Error(`Échec du remplacement (${err.message}). L'ancienne version a été restaurée.`);
+      }
+      const lines = [
+        `Remplacé : ${path}`,
+        `- ancienne version : ${fmt(old.size)}${oldPages ? `, ${oldPages} pages` : ''} → nouvelle : ${fmt(after.size)}${chk.pages ? `, ${chk.pages} pages` : ''}`,
+        '- nom, emplacement et infos (lycée, année) conservés',
+        '- l\'ancienne version reste dans l\'historique des versions OneDrive',
+      ];
+      if (oldPages && chk.pages && chk.pages < oldPages) lines.push(`Attention : la nouvelle version a moins de pages (${chk.pages} au lieu de ${oldPages}). Si ce n'est pas voulu, préviens l'utilisateur.`);
+      if (chk.chiffre) lines.push('Note : ce PDF est protégé par mot de passe.');
+      return lines.join('\n');
     },
   },
   {
