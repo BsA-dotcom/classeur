@@ -98,6 +98,7 @@ async function register(req) {
 }
 
 function authorize(url) {
+  console.log('authorize redirect_uri=' + url.searchParams.get('redirect_uri'));
   const p = new URLSearchParams();
   for (const k of ['response_type', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'prompt', 'login_hint']) {
     const v = url.searchParams.get(k);
@@ -122,6 +123,7 @@ async function token(req) {
   out.set('scope', SCOPES);
   const r = await fetch(`${MS}/token`, { method: 'POST', body: out, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
   const data = await r.json();
+  if (!r.ok) console.log('token error ' + r.status + ' ' + (data.error || '') + ' ' + (data.error_description || '').slice(0, 160));
   // Pas d'id_token ni d'en-têtes Microsoft superflus vers le client.
   delete data.id_token;
   return json(data, r.status);
