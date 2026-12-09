@@ -816,8 +816,8 @@ const TOOLS = [
           const id = 'x-' + v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Date.now().toString(36);
           list.push({ id, name: v, short: v, abbr: v.slice(0, 2), color: SUBJECT_COLORS[(SUBJECTS.length + list.length) % SUBJECT_COLORS.length] });
         });
-        if (!msg) { await g.ensureFolder(v); msg = `Matière ajoutée : ${v} (dossier créé, catégories proposées dans l'app).`; }
-        return msg;
+        await g.ensureFolder(subjectList((await readMeta(g)).data.settings || {}).find((s) => same(s.name, v))?.name || v);
+        return msg ? msg + ' Son dossier est prêt.' : `Matière ajoutée : ${v} (dossier créé, catégories proposées dans l'app).`;
       }
       if (a.action === 'retablir') {
         const segs = split(v);
