@@ -557,7 +557,7 @@ body.viewing { overflow: hidden; }
 .im-name .small { flex: none; }
 .im-dest { grid-column: 1; display: flex; flex-direction: column; gap: 2px; padding-left: 28px; font-size: 13px; color: var(--muted); min-width: 0; }
 .im-dest > span { display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.im-cat {
+.im-cat.pickbtn {
   grid-column: 2; grid-row: 1 / span 2; height: 32px; border-radius: 8px; border: 1px solid var(--border-strong);
   background: var(--surface); color: var(--text); font: inherit; font-size: 13px; padding: 0 8px; max-width: 170px;
 }
@@ -566,3 +566,48 @@ body.viewing { overflow: hidden; }
   .im-group { grid-template-columns: minmax(0, 1fr); }
   .im-cat { grid-column: 1; grid-row: auto; margin-left: 28px; max-width: none; }
 }
+
+/* ---------- Sélecteur maison ---------- */
+.pickbtn {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px 0 12px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px;
+  cursor: pointer; max-width: 240px; min-width: 0;
+}
+.pickbtn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pickbtn svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
+.pickbtn .dot { flex: none; }
+.pickbtn:hover { border-color: var(--border-strong); }
+.pickbtn.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 560; }
+.pickbtn:disabled { opacity: .5; cursor: default; }
+.picker { position: fixed; inset: 0; z-index: 150; }
+.picker-backdrop { position: absolute; inset: 0; }
+.picker-panel {
+  position: absolute; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); padding: 6px; overflow: auto; max-height: 60vh;
+  opacity: 0; transform: translateY(-4px); transition: opacity .14s, transform .14s;
+}
+.picker.in .picker-panel { opacity: 1; transform: none; }
+.picker-opt {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 7px 10px; border: 0;
+  border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.picker-opt:hover, .picker-opt:focus-visible { background: var(--hover); outline: none; }
+.picker-opt.on { color: var(--accent); font-weight: 600; }
+.picker-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.picker-l small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.picker-check svg { width: 18px; height: 18px; display: block; }
+.picker-title { padding: 6px 12px 10px; font-weight: 650; font-size: 16px; }
+/* Téléphone : panneau en bas, grandes lignes */
+.picker.bottom .picker-backdrop { background: rgba(0,0,0,.4); opacity: 0; transition: opacity .16s; }
+.picker.bottom.in .picker-backdrop { opacity: 1; }
+.picker.bottom .picker-panel {
+  left: 0; right: 0; bottom: 0; top: auto; border-radius: 18px 18px 0 0; max-height: 75vh; border-bottom: 0;
+  padding: 10px 10px max(14px, env(safe-area-inset-bottom)); transform: translateY(24px);
+}
+.picker.bottom .picker-panel::before {
+  content: ''; display: block; width: 38px; height: 4px; border-radius: 4px; background: var(--border-strong); margin: 0 auto 8px;
+}
+.picker.bottom .picker-opt { min-height: 52px; font-size: 16px; padding: 10px 14px; border-radius: 10px; }
+.picker.bottom .picker-opt + .picker-opt { margin-top: 2px; }
+.picker.bottom .picker-opt .dot { width: 11px; height: 11px; }
+@media (max-width: 860px) { .pickbtn { max-width: 100%; height: 38px; } }

@@ -114,3 +114,64 @@ export function promptSheet({ title, label, value = '', ok = 'Valider', placehol
     });
   });
 }
+
+// ---------- Sélecteur (remplace les listes déroulantes natives) ----------
+// Téléphone : panneau en bas d'écran, grandes lignes lisibles. PC : menu sous le bouton.
+// options : [{ v, l, dot?, hint? }]  →  Promise<valeur choisie | undefined>
+let picker = null;
+export function closePicker(v) {
+  if (!picker) return;
+  const p = picker;
+  picker = null;
+  p.el.classList.remove('in');
+  setTimeout(() => p.el.remove(), 160);
+  document.removeEventListener('keydown', p.onKey, true);
+  window.removeEventListener('popstate', p.onPop);
+  window.removeEventListener('resize', p.onPop);
+  p.resolve(v);
+}
+export function choose({ title = '', options, value, anchor }) {
+  closePicker();
+  return new Promise((resolve) => {
+    const mobile = matchMedia('(max-width: 860px)').matches;
+    const el = document.createElement('div');
+    el.className = 'picker' + (mobile ? ' bottom' : '');
+    el.innerHTML = `<div class="picker-backdrop"></div>
+      <div class="picker-panel" role="listbox" aria-label="${title.replace(/"/g, '&quot;')}">
+        ${mobile && title ? `<div class="picker-title">${title}</div>` : ''}
+        <div class="picker-list">${options.map((o, i) => `
+          <button type="button" class="picker-opt${o.v === value ? ' on' : ''}" data-i="${i}" role="option" aria-selected="${o.v === value}">
+            ${o.dot ? `<i class="dot" style="--c:${o.dot}"${o.paper ? ' data-tint="paper"' : ''}></i>` : ''}
+            <span class="picker-l">${String(o.l).replace(/</g, '&lt;')}${o.hint ? `<small>${String(o.hint).replace(/</g, '&lt;')}</small>` : ''}</span>
+            ${o.v === value ? `<span class="picker-check">${I.check}</span>` : ''}
+          </button>`).join('')}</div>
+      </div>`;
+    document.body.appendChild(el);
+    const panel = el.querySelector('.picker-panel');
+    if (!mobile && anchor) {
+      const r = anchor.getBoundingClientRect();
+      const w = Math.max(r.width, 220);
+      panel.style.minWidth = w + 'px';
+      const left = Math.min(r.left, innerWidth - w - 8);
+      panel.style.left = Math.max(8, left) + 'px';
+      const below = innerHeight - r.bottom - 12;
+      if (below < 240 && r.top > below) { panel.style.bottom = (innerHeight - r.top + 6) + 'px'; panel.style.maxHeight = (r.top - 16) + 'px'; }
+      else { panel.style.top = (r.bottom + 6) + 'px'; panel.style.maxHeight = below + 'px'; }
+    }
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePicker(); } };
+    const onPop = () => closePicker();
+    picker = { el, resolve, onKey, onPop };
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('popstate', onPop);
+    if (!mobile) window.addEventListener('resize', onPop);
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]');
+      if (b) return closePicker(options[+b.dataset.i].v);
+      if (e.target.classList.contains('picker-backdrop')) closePicker();
+    });
+    requestAnimationFrame(() => {
+      el.classList.add('in');
+      (panel.querySelector('.picker-opt.on') || panel.querySelector('.picker-opt'))?.focus({ preventScroll: false });
+    });
+  });
+}

@@ -3,7 +3,7 @@
 // l'aperçu par dossier, décoche ce qu'il ne veut pas, et envoie.
 import { CATEGORIES, PARTS, subjectColor } from './config.js';
 import { esc, fmtSize, plural, sameName, words, cleanName, cmpName } from './util.js';
-import { I, toast, openSheet, closeSheet } from './ui.js';
+import { I, toast, openSheet, closeSheet, choose } from './ui.js';
 
 let D = null; // dépendances fournies par main.js
 export function initImport(deps) { D = deps; }
@@ -209,10 +209,8 @@ export async function openImport(sourcePromise, ctx = {}) {
           <label class="im-check"><input type="checkbox" data-g="${gi}" ${g.on ? 'checked' : ''} ${st.busy ? 'disabled' : ''}>
             <span class="im-name">${I.folder}<b>${esc(g.key || 'Fichiers à la racine')}</b><span class="muted small">${plural(g.items.length, 'fichier', 'fichiers')}</span></span></label>
           <div class="im-dest">${summary(g).map(([k, n]) => `<span>${subjectDot(g)}${k === '?' ? '<span class="err">Matière à choisir</span>' : esc(k)}${summary(g).length > 1 ? ` <span class="muted">(${n})</span>` : ''}</span>`).join('')}</div>
-          <select class="im-cat" data-cat="${gi}" ${g.on && !st.busy ? '' : 'disabled'} aria-label="Catégorie">
-            <option value="">Catégorie : auto</option>
-            ${CATEGORIES.map((c) => `<option value="${c.id}" ${g.forced === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-          </select>
+          <button type="button" class="pickbtn im-cat${g.forced ? ' on' : ''}" data-cat="${gi}" ${g.on && !st.busy ? '' : 'disabled'} aria-haspopup="listbox">
+            <span>${g.forced ? esc(CATEGORIES.find((c) => c.id === g.forced).name) : 'Catégorie : auto'}</span>${I.down}</button>
         </li>`).join('')}</ul>`;
     const ready = nFiles && !needsSubject();
     s.querySelector('#im-foot').innerHTML = st.busy || st.done
@@ -226,13 +224,19 @@ export async function openImport(sourcePromise, ctx = {}) {
   s.addEventListener('change', (e) => {
     const g = e.target.dataset.g;
     if (g != null) { list[+g].on = e.target.checked; render(); }
-    const c = e.target.dataset.cat;
-    if (c != null) { list[+c].forced = e.target.value || null; render(); }
   });
   s.addEventListener('click', (e) => {
     const fb = e.target.closest('[data-fb]');
     if (fb && !st.busy) { st.fallback = st.fallback === fb.dataset.fb ? null : fb.dataset.fb; render(); }
     if (e.target.closest('[data-im="send"]')) send();
+    const cb = e.target.closest('[data-cat]');
+    if (cb && !st.busy) {
+      const g = list[+cb.dataset.cat];
+      choose({
+        title: 'Catégorie pour « ' + (g.key || 'Fichiers à la racine') + ' »', anchor: cb, value: g.forced || '',
+        options: [{ v: '', l: 'Automatique', hint: "D’après le nom des dossiers et fichiers" }, ...CATEGORIES.map((c) => ({ v: c.id, l: c.name, hint: c.long }))],
+      }).then((v) => { if (v !== undefined) { g.forced = v || null; render(); } });
+    }
   });
 
   async function send() {

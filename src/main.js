@@ -5,7 +5,7 @@ import { Meta } from './meta.js';
 import { createAuth } from './auth.js';
 import { GraphDrive } from './drive-graph.js';
 import { DemoDrive } from './drive-demo.js';
-import { I, toast, openSheet, closeSheet, confirmSheet, promptSheet } from './ui.js';
+import { I, toast, openSheet, closeSheet, confirmSheet, promptSheet, choose } from './ui.js';
 import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
 
@@ -429,11 +429,25 @@ function recentCard(f) {
   </div>`;
 }
 
+// Bouton de filtre : ouvre le sélecteur maison (plus lisible que la liste native sur téléphone).
+const pickers = new Map();
 function selectBox(key, all, opts, val) {
-  return `<label class="select ${val ? 'on' : ''}"><select data-filter="${key}">
-    <option value="">${esc(all)}</option>
-    ${opts.map((o) => `<option value="${esc(o.v ?? o)}" ${(o.v ?? o) === val ? 'selected' : ''}>${esc(o.l ?? o)}</option>`).join('')}
-  </select>${I.down}</label>`;
+  const list = [{ v: '', l: all }, ...opts.map((o) => (typeof o === 'string' ? { v: o, l: o } : o))];
+  pickers.set(key, { title: all, list });
+  const cur = list.find((o) => o.v === (val || '')) || list[0];
+  return `<button type="button" class="pickbtn${val ? ' on' : ''}" data-pick="${key}" aria-haspopup="listbox">
+    ${cur.dot ? `<i class="dot" style="--c:${cur.dot}"${cur.paper ? ' data-tint="paper"' : ''}></i>` : ''}<span>${esc(cur.l)}</span>${I.down}</button>`;
+}
+async function pickFilter(btn) {
+  const k = btn.dataset.pick;
+  const p = pickers.get(k);
+  if (!p) return;
+  const cur = k.startsWith('s:') ? S.search[k.slice(2)] : S.filters[k];
+  const v = await choose({ title: p.title, options: p.list, value: cur || '', anchor: btn });
+  if (v === undefined || v === (cur || '')) return;
+  if (k.startsWith('s:')) S.search[k.slice(2)] = v;
+  else { S.filters[k] = v; LS.set(k + '.filter', v); }
+  render();
 }
 
 function filterBar(extra = '') {
@@ -613,7 +627,7 @@ function viewSearch() {
     });
     res = sortFiles(res).slice(0, 300);
   }
-  const extra = selectBox('s:subject', 'Toutes les matières', S.cfg.subjects.map((s) => ({ v: s.id, l: s.name })), sf.subject)
+  const extra = selectBox('s:subject', 'Toutes les matières', S.cfg.subjects.map((s) => ({ v: s.id, l: s.name, dot: subjectColor(s), paper: s.color === 'paper' })), sf.subject)
     + selectBox('s:category', 'Toutes les catégories', CATEGORIES.map((c) => ({ v: c.id, l: c.name })), sf.category)
     + selectBox('s:part', 'Énoncés et corrigés', PARTS.map((p) => ({ v: p.id, l: p.name })), sf.part);
   return `
@@ -678,6 +692,8 @@ function viewSettings() {
 async function onClick(e) {
   const t = e.target;
   if (t.closest('[data-add]')) { const r = route(); return openUpload([], r.name === 'browse' ? r.segs : null); }
+  const pk = t.closest('[data-pick]');
+  if (pk) return pickFilter(pk);
 
   const act = t.closest('[data-act]');
   if (act) {
