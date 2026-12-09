@@ -1,12 +1,33 @@
 // Service worker : fonctionnement hors ligne + réception des fichiers partagés (Android).
 // Changer VERSION à chaque mise en ligne d'une nouvelle version.
-const VERSION = 'classeur-1.6.1';
+const VERSION = 'classeur-1.7.0';
 const SHELL = [
   './', 'index.html', 'redirect.html', 'manifest.webmanifest', 'css/app.css',
   'src/main.js', 'src/config.js', 'src/util.js', 'src/store.js', 'src/meta.js', 'src/auth.js',
   'src/drive-graph.js', 'src/drive-demo.js', 'src/ui.js', 'src/viewer.js', 'src/import.js', 'src/layout.js',
   'vendor/msal-browser.min.js', 'vendor/msal-redirect-bridge.min.js',
-  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
+  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'src/offline.js',
+  // Visionneuse PDF : disponible hors ligne dès l'installation.
+  'vendor/pdfjs/pdf.min.mjs',
+  'vendor/pdfjs/pdf.worker.min.mjs',
+  'vendor/pdfjs/wasm/jbig2.wasm',
+  'vendor/pdfjs/wasm/openjpeg.wasm',
+  'vendor/pdfjs/wasm/qcms_bg.wasm',
+  'vendor/pdfjs/iccs/CGATS001Compat-v2-micro.icc',
+  'vendor/pdfjs/standard_fonts/FoxitDingbats.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitFixed.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitFixedBold.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitFixedBoldItalic.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitFixedItalic.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitSerif.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitSerifBold.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitSerifBoldItalic.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitSerifItalic.pfb',
+  'vendor/pdfjs/standard_fonts/FoxitSymbol.pfb',
+  'vendor/pdfjs/standard_fonts/LiberationSans-Bold.ttf',
+  'vendor/pdfjs/standard_fonts/LiberationSans-BoldItalic.ttf',
+  'vendor/pdfjs/standard_fonts/LiberationSans-Italic.ttf',
+  'vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf',
 ];
 
 self.addEventListener('install', (e) => {
@@ -15,7 +36,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION && k !== 'share-inbox') await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== VERSION && k !== 'share-inbox' && k !== 'classeur-files') await caches.delete(k);
     await self.clients.claim();
   })());
 });

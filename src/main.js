@@ -9,6 +9,7 @@ import { I, toast, openSheet, closeSheet, sheetOpen, confirmSheet, promptSheet, 
 import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
 import { subjectList, catList, applyFolderChange, movePathInfos, showSubject } from './layout.js';
+import { Offline, LIMITS, persist, persisted } from './offline.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LS = {
@@ -23,7 +24,7 @@ const S = {
     concours: LS.get('concours.filter', ''), session: LS.get('session.filter', ''), theme: LS.get('theme.filter', '') },
   search: { q: '', subject: '', category: '', part: '' },
   sort: LS.get('sort', 'name'),
-  thumbs: new Map(), account: null, installEvt: null, upload: null,
+  thumbs: new Map(), account: null, installEvt: null, upload: null, offline: null,
 };
 
 // ======================================================================
@@ -191,6 +192,10 @@ async function start(drive, key, shared) {
   S.demo = !!drive.demo;
   S.cacheKey = key ? 'tree:' + key : null;
   S.meta = new Meta(drive, key ? 'meta:' + key : null);
+  S.offline = new Offline(drive, key, () => S.tree);
+  await S.offline.load();
+  S.offline.onChange = offlineChanged;
+  if (Object.keys(S.offline.idx).length) persist();
   if (S.cacheKey) {
     S.tree = Tree.from(await kvGet(S.cacheKey));
     await S.meta.loadCached();
@@ -232,6 +237,8 @@ function sync(full = false) {
       if (S.cacheKey) kvSet(S.cacheKey, S.tree.toJSON());
       S.error = null;
       S.lastSync = Date.now();
+      if (Object.keys(S.offline.pins).length) S.offline.fetchPinned();
+      else S.offline.trim();
     } catch (e) {
       console.error(e);
       S.error = e;
@@ -431,7 +438,7 @@ function fileRow(f, { place = false, badgePart = false } = {}) {
   const badge = badgePart && c.part ? `<span class="tag ${c.part}">${c.part === 'corriges' ? 'Corrigé' : 'Énoncé'}</span>` : '';
   return `<div class="row file" data-open="${f.id}">
     ${thumb(f)}
-    <div class="row-main"><div class="row-title">${badge}<span>${esc(f.name)}</span></div><div class="row-meta">${bits}</div></div>
+    <div class="row-main"><div class="row-title">${badge}<span>${esc(f.name)}</span></div><div class="row-meta">${S.offline?.has(f) ? `<span class="offmark" title="Disponible hors ligne">${I.check}</span>` : ''}${bits}</div></div>
     <div class="row-actions">
       <button class="icon-btn hide-sm" data-act="download" data-id="${f.id}" title="Télécharger">${I.download}</button>
       <button class="icon-btn" data-act="menu" data-id="${f.id}" title="Plus d'actions" aria-label="Plus d'actions">${I.more}</button>
@@ -727,6 +734,8 @@ function viewSettings() {
       <div class="seg">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button data-set="theme" data-v="${v}" class="${theme === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     </section>
 
+    ${offlineSection()}
+
     <section class="card pad"><h2 class="sec">Synchronisation</h2>
       <p class="muted small">Dossier OneDrive : <b>Applications/${esc(APP.rootFolder)}</b> (le seul accessible à l’app) ·${S.demo ? 'mode démo' : 'dernière synchro ' + fmtAgo(S.lastSync)}</p>
       <div class="btns"><button class="btn" data-set="sync">${I.sync}<span>Synchroniser</span></button>
@@ -820,10 +829,18 @@ async function onSetting(el) {
     if (k === 'leave-demo') { LS.set('mode', null); return location.reload(); }
     if (k === 'logout') {
       if (!(await confirmSheet({ title: 'Se déconnecter ?', text: 'Tes fichiers restent dans OneDrive. Ils seront de nouveau visibles à la prochaine connexion.', ok: 'Se déconnecter' }))) return;
+      await S.offline.clear();
       await kvClear();
       return S.auth.logout();
     }
-    if (k === 'clear') { await kvClear(); return location.reload(); }
+    if (k === 'clear') { await S.offline.clear(); await kvClear(); return location.reload(); }
+    if (k === 'off-limit') { await S.offline.setLimit(+el.dataset.v); return render(); }
+    if (k === 'off-unpin') { await S.offline.unpin(el.dataset.id); return render(); }
+    if (k === 'off-clear') {
+      if (!(await confirmSheet({ title: 'Effacer les copies hors ligne ?', text: 'Les fichiers gardés sur cet appareil seront effacés et tes choix « Disponible hors ligne » retirés. Rien n’est supprimé de OneDrive.', ok: 'Effacer' }))) return;
+      await S.offline.clear();
+      return render();
+    }
     if (k === 'rm-lycee' || k === 'rm-year') {
       const list = k === 'rm-lycee' ? S.cfg.lycees : S.cfg.years;
       const v = list[+el.dataset.i];
@@ -866,7 +883,7 @@ function openViewerFor(id) {
     return location.replace('#/');
   }
   if (viewerFileId() === id) return;
-  showViewer(f, { drive: S.drive, place: placeLabel, onMenu: fileMenu, onDownload: download, onClose: leaveViewer });
+  showViewer(f, { drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onClose: leaveViewer });
 }
 
 function leaveViewer() {
@@ -893,6 +910,7 @@ function fileMenu(f) {
       ${viewerFileId() === f.id ? '' : `<button data-m="open">${I.eye}<span>Ouvrir</span></button>`}
       ${f.webUrl && !S.demo ? `<button data-m="onedrive">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
       <button data-m="download">${I.download}<span>Télécharger</span></button>
+      ${offlineBtn(f.id)}
       <button data-m="link">${I.link}<span>Copier le lien OneDrive</span></button>
       <button data-m="edit">${I.edit}<span>Renommer, classer, infos</span></button>
       <button data-m="move">${I.folder}<span>Déplacer vers un dossier…</span></button>
@@ -911,6 +929,7 @@ function fileMenu(f) {
       try { await navigator.clipboard.writeText(f.webUrl); toast('Lien copié (accessible à toi seul)'); }
       catch { toast('Copie impossible', { error: true }); }
     }
+    if (m === 'offline') toggleOffline(f.id);
     if (m === 'edit') openEdit(f);
     if (m === 'move') moveItem(f);
     if (m === 'delete') deleteItem(f);
@@ -924,6 +943,7 @@ function folderMenu(it) {
       <button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
     <div class="menu">
       ${it.webUrl ? `<button data-m="open">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
+      ${offlineBtn(it.id)}
       <button data-m="rename">${I.edit}<span>Renommer</span></button>
       <button data-m="move">${I.folder}<span>Déplacer…</span></button>
       <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
@@ -931,37 +951,97 @@ function folderMenu(it) {
   s.addEventListener('click', async (e) => {
     const m = e.target.closest('[data-m]')?.dataset.m;
     if (m === 'open') { closeSheet(); window.open(it.webUrl, '_blank', 'noopener'); }
+    if (m === 'offline') toggleOffline(it.id);
     if (m === 'rename') renameAt(S.tree.path(it.id), 'le dossier');
     if (m === 'move') moveItem(it);
     if (m === 'delete') deleteAt(S.tree.path(it.id));
   });
 }
 
+// ---------- Hors ligne ----------
+function offlineBtn(id) {
+  if (!S.offline?.enabled || !id) return '';
+  const st = S.offline.pinState(id);
+  if (st === 'self') return `<button data-m="offline">${I.cloudOff}<span>Ne plus garder hors ligne</span></button>`;
+  if (st) return `<button disabled>${I.check}<span>Hors ligne (via « ${esc(S.tree.get(st.by)?.name || 'dossier')} »)</span></button>`;
+  return `<button data-m="offline">${I.download}<span>Disponible hors ligne</span></button>`;
+}
+
+async function toggleOffline(id) {
+  closeSheet();
+  const it = S.tree.get(id);
+  if (!it) return;
+  if (S.offline.pinState(id) === 'self') {
+    await S.offline.unpin(id);
+    return toast(`« ${it.name} » n’est plus gardé hors ligne`);
+  }
+  const files = it.folder ? S.tree.filesUnder(S.tree.path(id)) : [it];
+  const size = files.reduce((s, f) => s + (f.size || 0), 0);
+  if (it.folder && size > 300e6 && !(await confirmSheet({ title: 'Garder ce dossier hors ligne ?',
+    text: `${plural(files.length, 'fichier', 'fichiers')}, environ ${fmtSize(size)} à télécharger sur cet appareil.`, ok: 'Télécharger' }))) return;
+  toast(`Téléchargement pour le hors ligne : ${plural(files.length, 'fichier', 'fichiers')}…`);
+  await S.offline.pin(id);
+  const left = files.filter((f) => !S.offline.has(f)).length;
+  toast(left ? `${plural(files.length - left, 'fichier disponible', 'fichiers disponibles')} hors ligne, ${left} restant(s) (connexion ?)` : `« ${it.name} » est disponible hors ligne`);
+}
+
+let offTimer = null;
+function offlineChanged() {
+  clearTimeout(offTimer);
+  offTimer = setTimeout(() => {
+    // Pas de nouveau rendu sous la visionneuse (la page en dessous garde son défilement).
+    if (viewerOpen()) return;
+    if (route().name === 'settings' || !S.offline.job) renderView();
+  }, 600);
+}
+
+function offlineSection() {
+  const o = S.offline;
+  if (!o?.enabled) return '';
+  const st = o.stats();
+  const pins = Object.keys(o.pins).map((id) => S.tree.get(id)).filter(Boolean);
+  persisted().then((p) => { const el = $('#off-persist'); if (el) el.textContent = p ? 'protégées par le navigateur' : 'peuvent être effacées par le navigateur si l’appareil manque de place'; });
+  return `<section class="card pad"><h2 class="sec">Hors ligne</h2>
+      <p class="muted small">Les fichiers ouverts sont gardés sur cet appareil et restent lisibles sans internet. Pour un dossier entier : menu ⋯ › « Disponible hors ligne ».</p>
+      <p class="small"><b>Fichiers récents</b> : ${fmtSize(st.auto)} (${st.nAuto}) · limite</p>
+      <div class="seg">${LIMITS.map((v) => `<button data-set="off-limit" data-v="${v}" class="${o.limit === v ? 'on' : ''}">${v >= 1e9 ? v / 1e9 + ' Go' : v / 1e6 + ' Mo'}</button>`).join('')}</div>
+      <p class="small"><b>Choisis</b> : ${fmtSize(st.pinned)} (${st.nPinned})${o.progress ? ` · téléchargement ${o.progress.done}/${o.progress.total}…` : ''}</p>
+      ${pins.length ? `<div class="chips">${pins.map((it) => `<span class="chip static">${esc(it.name)}<button data-set="off-unpin" data-id="${esc(it.id)}" aria-label="Retirer">${I.x}</button></span>`).join('')}</div>` : ''}
+      <p class="muted small">Copies <span id="off-persist">…</span>.</p>
+      <div class="btns"><button class="btn ghost" data-set="off-clear">Effacer les copies de cet appareil</button></div>
+    </section>`;
+}
+
 // Actions sur une matière (carte de l'accueil) ou une catégorie (tableau d'une matière).
-function menuSheet(title, sub, color) {
+function menuSheet(title, sub, color, folderId) {
   return openSheet(`
     <div class="sheet-head"><div class="menu-title">${color ? mono(color) : `<div class="thumb small fold">${I.folder}</div>`}<div><h3>${esc(title)}</h3>
       <p class="muted small">${esc(sub)}</p></div></div>
       <button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
     <div class="menu">
+      ${folderId ? offlineBtn(folderId) : ''}
       <button data-m="rename">${I.edit}<span>Renommer</span></button>
       <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
     </div>`);
 }
 function subjectMenu(s) {
   const n = S.tree.filesUnder([s.name]).length;
-  const el = menuSheet(s.name, plural(n, 'fichier', 'fichiers'), s);
+  const fid = S.tree.idAt([s.name]);
+  const el = menuSheet(s.name, plural(n, 'fichier', 'fichiers'), s, fid);
   el.addEventListener('click', (e) => {
     const m = e.target.closest('[data-m]')?.dataset.m;
+    if (m === 'offline') toggleOffline(fid);
     if (m === 'rename') renameAt([s.name], 'la matière');
     if (m === 'delete') deleteAt([s.name]);
   });
 }
 function catMenu(s, c) {
   const n = S.tree.filesUnder([s.name, c.name]).length;
-  const el = menuSheet(c.name, `${s.name} · ${plural(n, 'fichier', 'fichiers')}`);
+  const fid = S.tree.idAt([s.name, c.name]);
+  const el = menuSheet(c.name, `${s.name} · ${plural(n, 'fichier', 'fichiers')}`, null, fid);
   el.addEventListener('click', (e) => {
     const m = e.target.closest('[data-m]')?.dataset.m;
+    if (m === 'offline') toggleOffline(fid);
     if (m === 'rename') renameAt([s.name, c.name], 'la catégorie');
     if (m === 'delete') deleteAt([s.name, c.name]);
   });

@@ -1,12 +1,12 @@
 import { esc, extOf, fmtSize, kindLabel, kindOf } from './util.js';
 import { I, sheetOpen } from './ui.js';
+import { OFFICE } from './offline.js';
 
 // Visionneuse intégrée : les fichiers s'ouvrent dans Classeur, sans passer par OneDrive.
 // PDF : bibliothèque PDF.js de Mozilla (vendor/pdfjs), chargée seulement au premier PDF ouvert.
 // Word / PowerPoint / Excel : OneDrive les convertit en PDF, puis affichage comme un PDF.
 
 const BASE = new URL('../vendor/pdfjs/', import.meta.url).href;
-const OFFICE = ['doc', 'docx', 'dot', 'dotx', 'odt', 'rtf', 'ppt', 'pptx', 'pps', 'ppsx', 'odp', 'xls', 'xlsx', 'xlsm', 'ods', 'epub', 'tif', 'tiff'];
 const TEXT = ['txt', 'md', 'tex', 'py', 'c', 'cpp', 'h', 'java', 'ml', 'sql', 'js', 'html', 'css', 'sh', 'csv', 'json', 'log'];
 const IMAGE = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'];
 const VIDEO = ['mp4', 'webm', 'mov', 'm4v'];
@@ -46,7 +46,7 @@ export function closeViewer() {
 }
 
 /**
- * ctx : { drive, place(f), onMenu(f), onDownload(f), onClose() }
+ * ctx : { drive, offline, place(f), onMenu(f), onDownload(f), onClose() }
  */
 export function showViewer(f, ctx) {
   closeViewer();
@@ -99,7 +99,12 @@ export function showViewer(f, ctx) {
   const getBlob = async (format) => {
     const key = f.id + '|' + (f.mtime || '') + '|' + (format || '');
     if (cache.has(key)) return cache.get(key);
-    const b = await ctx.drive.blob(f.id, format, (p) => alive() && progress(p, format ? 'Conversion' : 'Chargement'));
+    // Copie gardée sur l'appareil (hors ligne), sinon OneDrive.
+    let b = await ctx.offline?.get(f, format || null);
+    if (!b) {
+      b = await ctx.drive.blob(f.id, format, (p) => alive() && progress(p, format ? 'Conversion' : 'Chargement'));
+      if (b) ctx.offline?.put(f, format || null, b);
+    }
     if (b) remember(key, b);
     return b;
   };
@@ -122,7 +127,9 @@ export function showViewer(f, ctx) {
         const img = body.querySelector('.vimg');
         img.addEventListener('click', () => img.classList.toggle('full'));
       } else if (VIDEO.includes(e) || AUDIO.includes(e)) {
-        const url = await ctx.drive.downloadUrl(f.id);
+        const kept = await ctx.offline?.get(f, null);
+        const url = kept ? URL.createObjectURL(kept) : await ctx.drive.downloadUrl(f.id);
+        if (kept) cur.cleanup.push(() => URL.revokeObjectURL(url));
         if (!alive()) return;
         if (!url) return fallback('Fichier de démonstration : pas de contenu à afficher.');
         const tag = VIDEO.includes(e) ? 'video' : 'audio';
@@ -139,7 +146,9 @@ export function showViewer(f, ctx) {
       }
     } catch (err) {
       console.error(err);
-      if (alive()) fallback(OFFICE.includes(e) ? 'Conversion impossible pour ce document.' : 'Impossible d’afficher ce fichier.' + (err?.offline ? ' (hors ligne)' : ''));
+      if (!alive()) return;
+      if (err?.offline || !navigator.onLine) return fallback('Ce fichier n’est pas encore sur cet appareil. Ouvre-le une fois avec internet, ou rends son dossier « Disponible hors ligne ».');
+      fallback(OFFICE.includes(e) ? 'Conversion impossible pour ce document.' : 'Impossible d’afficher ce fichier.');
     }
   })();
 }
