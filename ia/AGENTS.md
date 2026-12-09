@@ -25,7 +25,12 @@ Classeur/
   `Sciences de l'ingénieur`, `Anglais`, `Français`, `Informatique`, `TIPE`, `Arabe`, `Général`.
 - Catégories (noms exacts) : `Cours`, `TD`, `TP`, `DL`, `DS`, `Colles`, `Livres`, `Ressources externes`, `Autres`.
 - Seuls TD, TP, DL, DS et Colles ont les sous-dossiers `Énoncés` et `Corrigés` (avec accents).
-- Sous-dossiers libres autorisés en dessous (ex. `Mathématiques/TD/Énoncés/Chapitre 3 - Suites/`).
+- Sous-dossiers libres autorisés en dessous (ex. `Mathématiques/TD/Énoncés/Ch. 03 Suites/`).
+- Documents d'un autre professeur ou d'un autre lycée : `<Matière>/Ressources externes/<Nom du prof>/<Ch. NN Titre>/`,
+  énoncé et corrigé côte à côte dans le dossier du chapitre (corrigé nommé `Corrigé - <titre>.pdf`).
+- Programme officiel : `<Matière>/Ressources externes/Programme officiel/`.
+- Chapitres : `Ch. NN Titre` (numéro sur deux chiffres, pour un tri correct).
+- Chemins courts : moins de 250 caractères au total (limite de Windows).
 - Nouvelle matière : crée simplement un dossier à la racine de `Classeur` ; l'app l'affiche automatiquement.
 - Ne range rien en dehors de ce dossier : l'app ne le verrait pas.
 

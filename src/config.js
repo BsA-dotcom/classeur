@@ -4,7 +4,7 @@
 
 export const APP = {
   name: 'Classeur',
-  version: '1.3.0',
+  version: '1.4.0',
   // Identifiant de l'application enregistrée sur Azure (portal.azure.com > App registrations).
   // Laisser vide : l'app le demandera au premier lancement.
   clientId: 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8',
@@ -48,7 +48,7 @@ export const SUBJECTS = [
 // split : la catégorie est divisée en « Énoncés » / « Corrigés ».
 export const CATEGORIES = [
   { id: 'cours',      name: 'Cours',               long: 'Cours et polycopiés',
-    match: '\\bcours\\b|\\bchap(itre)?\\b|\\bch ?\\d+\\b|\\bpoly' },
+    match: '\\bcours\\b|\\bchap(itre)?\\b|\\bch ?\\d+\\b|\\bpoly(copies?|s)?\\b' },
   { id: 'td',         name: 'TD',                  long: 'Travaux dirigés',     split: true,
     match: '\\btd ?\\d*\\b|travaux diriges|\\bfeuille\\b|\\bexercices?\\b' },
   { id: 'tp',         name: 'TP',                  long: 'Travaux pratiques',   split: true,
@@ -62,7 +62,7 @@ export const CATEGORIES = [
   { id: 'livres',     name: 'Livres',              long: 'Livres et manuels',
     match: '\\blivres?\\b|\\bmanuel\\b|\\bbook\\b' },
   { id: 'ressources', name: 'Ressources externes', long: 'Sites, autres lycées, annales, vidéos',
-    match: '\\bannales?\\b|\\bressources?\\b|\\bconcours\\b' },
+    match: '\\bannales?\\b|\\bressources?\\b|\\bconcours\\b|\\bprogrammes? (officiels?|de)\\b' },
   { id: 'autres',     name: 'Autres',              long: 'Tout le reste' },
 ];
 

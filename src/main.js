@@ -7,6 +7,7 @@ import { GraphDrive } from './drive-graph.js';
 import { DemoDrive } from './drive-demo.js';
 import { I, toast, openSheet, closeSheet, confirmSheet, promptSheet } from './ui.js';
 import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
+import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LS = {
@@ -163,6 +164,7 @@ async function start(drive, key, shared) {
     if (S.tree.rootId) drive.rootId = S.tree.rootId;
   }
   S.cfg = buildCfg();
+  initImport({ S, guess, subj, cat, sync, hrefFor });
   mountShell();
   render();
   window.addEventListener('hashchange', () => {
@@ -989,10 +991,13 @@ function openUpload(files = [], ctxSegs = null) {
         <div class="pick-txt">${I.upload}<span>${touch ? 'Choisis des fichiers ou prends une photo' : 'Glisse tes fichiers ici, ou'}</span></div>
         <div class="btns">
           <button type="button" class="btn" data-up="pick">Choisir des fichiers</button>
+          ${'webkitdirectory' in document.createElement('input') ? `<button type="button" class="btn" data-up="dir">${I.folder}<span>Un dossier</span></button>` : ''}
           ${touch ? `<button type="button" class="btn" data-up="camera">${I.camera}<span>Photo</span></button>` : ''}
         </div>
         <input type="file" multiple hidden id="up-input">
+        <input type="file" webkitdirectory hidden id="up-dir">
         <input type="file" accept="image/*" capture="environment" hidden id="up-cam">
+        <p class="pick-hint muted small">Un dossier ou un .zip entier ? Il sera rangé automatiquement, fichier par fichier.</p>
       </div>
       <ul class="up-list" id="up-files"></ul>
       <div class="form-grid" id="up-form"></div>
@@ -1027,6 +1032,12 @@ function openUpload(files = [], ctxSegs = null) {
   const renderAll = () => { renderFiles(); renderForm(); renderFoot(); };
 
   up.add = (list) => {
+    // Un .zip : on ouvre son contenu et on le range automatiquement.
+    const zips = [...list].filter(isZip);
+    if (zips.length) {
+      startImport(Promise.all(zips.map(readZip)).then((a) => a.flat()), ctxSegs);
+      return;
+    }
     const first = !up.files.length;
     for (const file of list) up.files.push({ file, name: cleanName(file.name || 'Photo.jpg'), status: 'wait', progress: 0 });
     if (first && up.files.length && !up.st.touched) {
@@ -1050,6 +1061,7 @@ function openUpload(files = [], ctxSegs = null) {
   s.addEventListener('click', (e) => {
     const b = e.target.closest('[data-up]');
     if (b?.dataset.up === 'pick') $('#up-input', s).click();
+    if (b?.dataset.up === 'dir') $('#up-dir', s).click();
     if (b?.dataset.up === 'camera') $('#up-cam', s).click();
     if (b?.dataset.up === 'send') sendUpload(up, renderFiles, renderFoot);
     const rm = e.target.closest('[data-rm]');
@@ -1060,6 +1072,11 @@ function openUpload(files = [], ctxSegs = null) {
     const f = up.files[+e.target.dataset.i];
     const ext = extOf(f.name);
     f.name = cleanName(e.target.value) + (ext ? '.' + ext : '');
+  });
+  $('#up-dir', s).addEventListener('change', (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (files.length) startImport(Promise.resolve(fromDirInput(files)));
   });
   for (const id of ['#up-input', '#up-cam']) {
     $(id, s).addEventListener('change', (e) => { up.add([...e.target.files]); e.target.value = ''; });
@@ -1106,6 +1123,16 @@ async function sendUpload(up, renderFiles, renderFoot) {
     renderFoot();
     toast(`${plural(failed, 'fichier n’a pas pu être envoyé', 'fichiers n’ont pas pu être envoyés')}. Réessaie.`, { error: true });
   }
+}
+
+// ======================================================================
+// Import d'un dossier ou d'un .zip (voir import.js)
+function startImport(source, ctxSegs = null) {
+  const c = ctxSegs && ctxSegs.length ? classify(ctxSegs) : {};
+  const wasOpen = !!S.upload;
+  if (wasOpen) closeSheet();
+  // Laisse la fenêtre d'ajout se fermer (retour d'historique) avant d'ouvrir l'import.
+  setTimeout(() => openImport(source, { subject: c.subject || null }), wasOpen ? 120 : 0);
 }
 
 // ======================================================================
@@ -1213,6 +1240,12 @@ function setupDragDrop() {
     e.preventDefault();
     depth = 0;
     dz.hidden = true;
+    // Dossier glissé : import avec rangement automatique.
+    const entries = [...(e.dataTransfer.items || [])].map((it) => it.webkitGetAsEntry?.()).filter(Boolean);
+    if (entries.some((x) => x.isDirectory) && !S.upload?.busy) {
+      const r = route();
+      return startImport(readDropped(entries), r.name === 'browse' ? r.segs : null);
+    }
     const files = [...e.dataTransfer.files];
     if (!files.length) return;
     if (S.upload && !S.upload.busy) S.upload.add(files);
