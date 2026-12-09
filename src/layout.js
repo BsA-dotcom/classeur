@@ -54,7 +54,11 @@ export function setSubjectName(st, s, name) {
 }
 
 export function hideSubject(st, s) {
-  if (s.extra) { st.extraSubjects = (st.extraSubjects || []).filter((e) => e.id !== s.id); return; }
+  if (s.extra) {
+    st.extraSubjects = (st.extraSubjects || []).filter((e) => e.id !== s.id);
+    if (st.layout?.cats) delete st.layout.cats[s.id];
+    return;
+  }
   const L = lay(st);
   L.subjects[s.id] = { ...(L.subjects[s.id] || {}), hidden: true };
 }
