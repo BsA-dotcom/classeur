@@ -166,6 +166,7 @@ async function renderPdf(blob, body, el, alive, cleanup) {
     data: new Uint8Array(await blob.arrayBuffer()),
     cMapUrl: BASE + 'cmaps/', cMapPacked: true,
     standardFontDataUrl: BASE + 'standard_fonts/',
+    wasmUrl: BASE + 'wasm/', iccUrl: BASE + 'iccs/',
     isEvalSupported: false,
   });
   cleanup.push(() => task.destroy());
