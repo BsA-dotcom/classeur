@@ -4,10 +4,10 @@
 
 export const APP = {
   name: 'Classeur',
-  version: '1.2.0',
+  version: '1.2.1',
   // Identifiant de l'application enregistrée sur Azure (portal.azure.com > App registrations).
   // Laisser vide : l'app le demandera au premier lancement.
-  clientId: '',
+  clientId: 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8',
   authority: 'https://login.microsoftonline.com/consumers',
   // Files.ReadWrite.AppFolder : Microsoft n'autorise l'app qu'à accéder à SON dossier
   // (OneDrive/Applications/<nom de l'app Azure>). Le reste du OneDrive lui est interdit.
