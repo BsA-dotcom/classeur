@@ -5,9 +5,10 @@ import { Meta } from './meta.js';
 import { createAuth } from './auth.js';
 import { GraphDrive } from './drive-graph.js';
 import { DemoDrive } from './drive-demo.js';
-import { I, toast, openSheet, closeSheet, confirmSheet, promptSheet, choose } from './ui.js';
+import { I, toast, openSheet, closeSheet, sheetOpen, confirmSheet, promptSheet, choose } from './ui.js';
 import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
+import { subjectList, catList, applyFolderChange, movePathInfos, showSubject } from './layout.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LS = {
@@ -31,7 +32,7 @@ const S = {
 // + tout dossier créé directement à la racine dans OneDrive (par toi, Claude, ChatGPT…).
 function buildCfg() {
   const st = S.meta?.settings || {};
-  const subjects = [...SUBJECTS, ...(st.extraSubjects || [])];
+  const subjects = subjectList(st);
   const top = S.tree.children(S.tree.rootId).filter((it) => it.folder).sort((a, b) => cmpName(a.name, b.name));
   for (const it of top) {
     if (subjects.some((s) => sameName(s.name, it.name))) continue;
@@ -60,7 +61,12 @@ function fmeta(f, pathOnly = false) {
   return p ? { ...p, ...byId } : byId;
 }
 const subj = (id) => S.cfg.subjects.find((s) => s.id === id);
-const cat = (id) => CATEGORIES.find((c) => c.id === id);
+// Catégorie (avec son nom dans la matière sid, s'il a été personnalisé).
+const cat = (id, sid) => (sid ? catList(S.meta?.settings, sid) : CATEGORIES).find((c) => c.id === id);
+const cats = (sid) => catList(S.meta?.settings, sid);
+// Une matière ou catégorie prévue s'affiche sauf si elle a été supprimée (et que son dossier n'existe plus).
+const shown = (s) => !s.hidden || !!S.tree.idAt([s.name]);
+const catShown = (s, c) => !c.hidden || !!S.tree.idAt([s.name, c.name]);
 const part = (id) => PARTS.find((p) => p.id === id);
 
 // Lit un chemin de dossier : matière / catégorie / (énoncés|corrigés) / sous-dossiers…
@@ -69,7 +75,7 @@ function classify(dir) {
   const s = dir.length ? S.cfg.subjects.find((x) => sameName(x.name, dir[0])) : null;
   if (!s) { r.sub = [...dir]; r.raw = dir.length > 0; return r; }
   r.subject = s.id;
-  const c = dir.length > 1 ? CATEGORIES.find((x) => sameName(x.name, dir[1])) : null;
+  const c = dir.length > 1 ? cats(s.id).find((x) => sameName(x.name, dir[1])) : null;
   if (!c) { r.sub = dir.slice(1); return r; }
   r.category = c.id;
   let i = 2;
@@ -85,7 +91,7 @@ function destSegs(st) {
   if (!st.subject) return st.raw && st.sub.length ? [...st.sub] : null;
   const out = [subj(st.subject).name];
   if (st.category) {
-    const c = cat(st.category);
+    const c = cat(st.category, st.subject);
     out.push(c.name);
     if (c.split) out.push(part(st.part || 'enonces').name);
   }
@@ -104,7 +110,7 @@ function info(f) {
 function guess(name) {
   const w = ' ' + words(name) + ' ';
   const r = {};
-  for (const s of S.cfg.subjects) if (s.match && new RegExp(s.match).test(w)) { r.subject = s.id; break; }
+  for (const s of S.cfg.subjects) if (s.match && shown(s) && new RegExp(s.match).test(w)) { r.subject = s.id; break; }
   for (const c of CATEGORIES) if (c.match && new RegExp(c.match).test(w)) { r.category = c.id; break; }
   if (/\b(corriges?|corrigee|correction|corr|solutions?|sol)\b/.test(w)) r.part = 'corriges';
   for (const y of [...S.cfg.years].sort((a, b) => b.length - a.length)) if (w.includes(' ' + words(y) + ' ')) { r.year = y; break; }
@@ -125,7 +131,7 @@ function sortFiles(list) {
 function placeLabel(f) {
   const c = info(f);
   if (!c.subject) return dirOf(f).join(' › ') || APP.rootFolder;
-  return [subj(c.subject).short, c.category && cat(c.category).name, c.part && part(c.part).name, ...c.sub].filter(Boolean).join(' › ');
+  return [subj(c.subject).short, c.category && cat(c.category, c.subject).name, c.part && part(c.part).name, ...c.sub].filter(Boolean).join(' › ');
 }
 
 const hrefFor = (segs) => '#/b/' + segs.map(encodeURIComponent).join('/');
@@ -164,7 +170,7 @@ async function start(drive, key, shared) {
     if (S.tree.rootId) drive.rootId = S.tree.rootId;
   }
   S.cfg = buildCfg();
-  initImport({ S, guess, subj, cat, sync, hrefFor });
+  initImport({ S, guess, subj, cat, cats, sync, hrefFor });
   mountShell();
   render();
   window.addEventListener('hashchange', () => {
@@ -370,7 +376,7 @@ function renderView(r = route()) {
 
 function renderSide(r) {
   const cur = r.name === 'browse' ? r.segs[0] : null;
-  $('#side-subjects').innerHTML = S.cfg.subjects.map((s) => {
+  $('#side-subjects').innerHTML = S.cfg.subjects.filter(shown).map((s) => {
     const n = vis(S.tree.filesUnder([s.name])).length;
     return `<a href="${hrefFor([s.name])}" class="${cur && sameName(cur, s.name) ? 'on' : ''}">
       <i class="dot" ${tint(s)}></i><span>${esc(s.name)}</span><em>${n || ''}</em></a>`;
@@ -475,14 +481,15 @@ function crumbs(segs) {
 function viewHome() {
   const files = vis(S.tree.files());
   const total = files.reduce((a, f) => a + f.size, 0);
-  const cards = S.cfg.subjects.map((s) => {
+  const cards = S.cfg.subjects.filter(shown).map((s) => {
     const fs = vis(S.tree.filesUnder([s.name]));
     const by = {};
     for (const f of fs) { const c = info(f).category; if (c) by[c] = (by[c] || 0) + 1; }
-    const summary = CATEGORIES.filter((c) => by[c.id]).map((c) => `<span>${esc(c.name)} <b>${by[c.id]}</b></span>`).join('');
+    const summary = cats(s.id).filter((c) => by[c.id]).map((c) => `<span>${esc(c.name)} <b>${by[c.id]}</b></span>`).join('');
     return `<a class="subj" href="${hrefFor([s.name])}" ${tint(s)}>
-      <div class="subj-head">${mono(s)}<div><div class="subj-name">${esc(s.name)}</div>
-      <div class="subj-meta">${fs.length ? plural(fs.length, 'fichier', 'fichiers') : 'Vide'}</div></div></div>
+      <div class="subj-head">${mono(s)}<div class="subj-txt"><div class="subj-name">${esc(s.name)}</div>
+      <div class="subj-meta">${fs.length ? plural(fs.length, 'fichier', 'fichiers') : 'Vide'}</div></div>
+      <button class="icon-btn subj-more" data-act="smenu" data-sid="${esc(s.id)}" aria-label="Actions sur ${esc(s.name)}">${I.more}</button></div>
       ${summary ? `<div class="subj-cats">${summary}</div>` : ''}
     </a>`;
   }).join('');
@@ -493,12 +500,13 @@ function viewHome() {
 
   return `
     <div class="page-head"><div><h1>Mes fichiers</h1>
-      <p class="muted">${plural(files.length, 'fichier', 'fichiers')} · ${fmtSize(total)}</p></div></div>
+      <p class="muted">${plural(files.length, 'fichier', 'fichiers')} · ${fmtSize(total)}</p></div>
+      <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div>
     ${filterBar()}
     ${files.length || others.length ? '' : empty('Aucun fichier pour l’instant', 'Ajoute tes cours, TD, DL… Ils seront rangés automatiquement dans ton OneDrive.')}
     ${recents.length ? `<section><div class="sec-row"><h2 class="sec">Ajouts récents</h2><a class="more-link" href="#/recent">Tout voir</a></div>
       <div class="strip">${recents.map(recentCard).join('')}</div></section>` : ''}
-    <section><h2 class="sec">Matières</h2><div class="subj-grid">${cards}</div></section>
+    <section><h2 class="sec">Matières et dossiers</h2><div class="subj-grid">${cards}</div></section>
     ${others.length || loose.length ? `<section><h2 class="sec">Autres dossiers</h2><div class="list">
       ${others.map((it) => folderRow(it, [])).join('')}${sortFiles(loose).map((f) => fileRow(f)).join('')}</div></section>` : ''}`;
 }
@@ -514,19 +522,20 @@ function viewSubject(s) {
     if (c.part) cnt[c.category + '|' + c.part] = (cnt[c.category + '|' + c.part] || 0) + 1;
   }
   const cell = (n, href) => `<a class="cell ${n ? '' : 'zero'}" href="${href}">${n || '0'}</a>`;
-  const rows = CATEGORIES.map((c) => {
+  const rows = cats(s.id).filter((c) => catShown(s, c)).map((c) => {
     const base = [s.name, c.name];
     const t = cnt[c.id] || 0;
     const parts = c.split
       ? PARTS.map((p) => `<td>${cell(cnt[c.id + '|' + p.id] || 0, hrefFor([...base, p.name]))}</td>`).join('')
       : `<td class="na" colspan="2"></td>`;
     return `<tr class="${t ? '' : 'dim'}">
-      <th><a href="${hrefFor(base)}"><span class="cat-name">${esc(c.name)}</span><span class="cat-long">${esc(c.long)}</span></a></th>
+      <th><div class="cat-cell"><a href="${hrefFor(base)}"><span class="cat-name">${esc(c.name)}</span>${sameName(c.name, CATEGORIES.find((d) => d.id === c.id).name) ? `<span class="cat-long">${esc(c.long)}</span>` : ''}</a>
+        <button class="icon-btn small cat-more" data-act="cmenu" data-sid="${esc(s.id)}" data-cid="${c.id}" aria-label="Actions sur ${esc(c.name)}">${I.more}</button></div></th>
       ${parts}<td class="tot">${cell(t, hrefFor(base))}</td></tr>`;
   }).join('');
 
   const sid = S.tree.idAt([s.name]);
-  const extraFolders = sid ? S.tree.children(sid).filter((it) => it.folder && !CATEGORIES.some((c) => sameName(c.name, it.name))) : [];
+  const extraFolders = sid ? S.tree.children(sid).filter((it) => it.folder && !cats(s.id).some((c) => sameName(c.name, it.name))).sort((a, b) => cmpName(a.name, b.name)) : [];
   const loose = sid ? vis(S.tree.children(sid).filter((it) => !it.folder)) : [];
   const recents = [...all].sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 5);
 
@@ -536,11 +545,12 @@ function viewSubject(s) {
       <p class="muted">${plural(all.length, 'fichier', 'fichiers')} · ${fmtSize(size)}</p></div></div>
       <button class="btn add-here" data-add>${I.plus}<span>Ajouter ici</span></button>
     </div>
-    ${filterBar()}
-    <div class="card"><table class="matrix">
+    <div class="toolbar">${filterBar()}<div class="toolbar-right">
+      <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div></div>
+    ${rows ? `<div class="card"><table class="matrix">
       <thead><tr><th></th><th>Énoncés</th><th>Corrigés</th><th>Total</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>
-    ${extraFolders.length || loose.length ? `<section><h2 class="sec">Autres dossiers</h2><div class="list">
+      <tbody>${rows}</tbody></table></div>` : ''}
+    ${extraFolders.length || loose.length ? `<section><h2 class="sec">${rows ? 'Autres dossiers' : 'Dossiers'}</h2><div class="list">
       ${extraFolders.map((it) => folderRow(it, [s.name])).join('')}${sortFiles(loose).map((f) => fileRow(f)).join('')}</div></section>` : ''}
     ${recents.length ? `<section><h2 class="sec">Derniers ajouts</h2><div class="list">${recents.map((f) => fileRow(f, { place: true })).join('')}</div></section>` : ''}`;
 }
@@ -549,9 +559,9 @@ function viewBrowse(segs) {
   if (!segs.length) return viewHome();
   const cls = classify(segs);
   const s = cls.subject && subj(cls.subject);
-  if (s && segs.length === 1) return viewSubject(s);
+  if (s && segs.length === 1 && !s.auto) return viewSubject(s);
 
-  const c = cls.category && cat(cls.category);
+  const c = cls.category && cat(cls.category, cls.subject);
   const atCat = c && !cls.part && !cls.sub.length;
   const atPart = c && cls.part && !cls.sub.length;
   const catSegs = c ? [s.name, c.name] : null;
@@ -561,7 +571,7 @@ function viewBrowse(segs) {
   if (atPart) title = `${c.long} · ${part(cls.part).name}`;
 
   let tabs = '';
-  if (c && c.split && (atCat || atPart)) {
+  if (c && c.split && (atCat || atPart) && PARTS.some((p) => S.tree.idAt([...catSegs, p.name]))) {
     const all = vis(S.tree.filesUnder(catSegs));
     const n = (pid) => all.filter((f) => info(f).part === pid).length;
     tabs = `<div class="tabs">
@@ -665,8 +675,9 @@ function viewSettings() {
     </section>
 
     <section class="card pad"><h2 class="sec">Matières</h2>
-      <div class="subj-list">${S.cfg.subjects.map((s) => `<div class="subj-li">${mono(s, 'sm')}<span>${esc(s.name)}</span>
+      <div class="subj-list">${S.cfg.subjects.filter(shown).map((s) => `<div class="subj-li">${mono(s, 'sm')}<span>${esc(s.name)}</span>
         ${extra.some((x) => x.id === s.id) ? `<button class="icon-btn small" data-set="rm-subject" data-id="${s.id}" aria-label="Retirer">${I.x}</button>` : ''}</div>`).join('')}</div>
+      ${S.cfg.subjects.some((s) => !shown(s)) ? `<p class="muted small">Supprimées : ${S.cfg.subjects.filter((s) => !shown(s)).map((s) => `<button class="linkish" data-set="restore-subject" data-id="${esc(s.id)}">${esc(s.name)}</button>`).join(', ')} (toucher pour rétablir)</p>` : ''}
       <form class="inline-add" data-form="subject"><input name="v" placeholder="Nouvelle matière" autocomplete="off"><button class="btn">Ajouter</button></form>
     </section>
 
@@ -698,6 +709,7 @@ async function onClick(e) {
   const act = t.closest('[data-act]');
   if (act) {
     e.stopPropagation();
+    e.preventDefault();
     const f = act.dataset.id && S.tree.get(act.dataset.id);
     switch (act.dataset.act) {
       case 'menu': return f && fileMenu(f);
@@ -706,6 +718,8 @@ async function onClick(e) {
       case 'retry': return sync(true);
       case 'sort': S.sort = S.sort === 'date' ? 'name' : 'date'; LS.set('sort', S.sort); return renderView();
       case 'newfolder': return newFolder(route().segs || []);
+      case 'smenu': { const s = subj(act.dataset.sid); return s && subjectMenu(s); }
+      case 'cmenu': { const s = subj(act.dataset.sid); const c = s && cat(act.dataset.cid, s.id); return c && catMenu(s, c); }
     }
     return;
   }
@@ -740,7 +754,7 @@ document.addEventListener('submit', async (e) => {
       if (kind === 'year') st.years = uniq([...(st.years || DEFAULT_YEARS), v]);
       if (kind === 'subject') {
         const list = st.extraSubjects || [];
-        if (![...SUBJECTS, ...list].some((s) => sameName(s.name, v))) {
+        if (!subjectList(st).some((s) => sameName(s.name, v))) {
           list.push({ id: 'x-' + words(v).replace(/ /g, '-') + '-' + Date.now().toString(36), name: cleanName(v), short: cleanName(v),
             abbr: v.slice(0, 2), color: SUBJECT_COLORS[(SUBJECTS.length + list.length) % SUBJECT_COLORS.length] });
         }
@@ -775,6 +789,11 @@ async function onSetting(el) {
         const key = k === 'rm-lycee' ? 'lycees' : 'years';
         d.settings[key] = (d.settings[key] || (key === 'years' ? DEFAULT_YEARS : [])).filter((x) => x !== v);
       });
+      S.cfg = buildCfg();
+      return render();
+    }
+    if (k === 'restore-subject') {
+      await S.meta.update((d) => { showSubject(d.settings, el.dataset.id); });
       S.cfg = buildCfg();
       return render();
     }
@@ -833,7 +852,8 @@ function fileMenu(f) {
       ${f.webUrl && !S.demo ? `<button data-m="onedrive">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
       <button data-m="download">${I.download}<span>Télécharger</span></button>
       <button data-m="link">${I.link}<span>Copier le lien OneDrive</span></button>
-      <button data-m="edit">${I.edit}<span>Renommer, déplacer, infos</span></button>
+      <button data-m="edit">${I.edit}<span>Renommer, classer, infos</span></button>
+      <button data-m="move">${I.folder}<span>Déplacer vers un dossier…</span></button>
       <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
     </div>`);
   hydrateThumbs(s);
@@ -850,6 +870,7 @@ function fileMenu(f) {
       catch { toast('Copie impossible', { error: true }); }
     }
     if (m === 'edit') openEdit(f);
+    if (m === 'move') moveItem(f);
     if (m === 'delete') deleteItem(f);
   });
 }
@@ -862,20 +883,131 @@ function folderMenu(it) {
     <div class="menu">
       ${it.webUrl ? `<button data-m="open">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
       <button data-m="rename">${I.edit}<span>Renommer</span></button>
+      <button data-m="move">${I.folder}<span>Déplacer…</span></button>
       <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
     </div>`);
   s.addEventListener('click', async (e) => {
     const m = e.target.closest('[data-m]')?.dataset.m;
     if (m === 'open') { closeSheet(); window.open(it.webUrl, '_blank', 'noopener'); }
-    if (m === 'rename') {
-      const name = await promptSheet({ title: 'Renommer le dossier', label: 'Nom', value: it.name, ok: 'Renommer' });
-      if (name && name !== it.name) run(() => S.drive.rename(it.id, cleanName(name)), 'Dossier renommé');
-    }
-    if (m === 'delete') deleteItem(it);
+    if (m === 'rename') renameAt(S.tree.path(it.id), 'le dossier');
+    if (m === 'move') moveItem(it);
+    if (m === 'delete') deleteAt(S.tree.path(it.id));
   });
 }
 
+// Actions sur une matière (carte de l'accueil) ou une catégorie (tableau d'une matière).
+function menuSheet(title, sub, color) {
+  return openSheet(`
+    <div class="sheet-head"><div class="menu-title">${color ? mono(color) : `<div class="thumb small fold">${I.folder}</div>`}<div><h3>${esc(title)}</h3>
+      <p class="muted small">${esc(sub)}</p></div></div>
+      <button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+    <div class="menu">
+      <button data-m="rename">${I.edit}<span>Renommer</span></button>
+      <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
+    </div>`);
+}
+function subjectMenu(s) {
+  const n = S.tree.filesUnder([s.name]).length;
+  const el = menuSheet(s.name, plural(n, 'fichier', 'fichiers'), s);
+  el.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-m]')?.dataset.m;
+    if (m === 'rename') renameAt([s.name], 'la matière');
+    if (m === 'delete') deleteAt([s.name]);
+  });
+}
+function catMenu(s, c) {
+  const n = S.tree.filesUnder([s.name, c.name]).length;
+  const el = menuSheet(c.name, `${s.name} · ${plural(n, 'fichier', 'fichiers')}`);
+  el.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-m]')?.dataset.m;
+    if (m === 'rename') renameAt([s.name, c.name], 'la catégorie');
+    if (m === 'delete') deleteAt([s.name, c.name]);
+  });
+}
+
+// Si la page affichée est dans le dossier qui change de chemin, on la suit.
+function followPath(from, to) {
+  const r = route();
+  if (r.name !== 'browse' || r.segs.length < from.length || !sameSegs(r.segs.slice(0, from.length), from)) return;
+  location.hash = to ? hrefFor([...to, ...r.segs.slice(from.length)]) : hrefFor(from.slice(0, -1));
+}
+
+// Renomme un dossier (matière, catégorie ou dossier quelconque). Pour une matière ou catégorie
+// prévue dont le dossier n'existe pas encore, seul le nom affiché change.
+async function renameAt(segs, what) {
+  const old = segs[segs.length - 1];
+  const v = await promptSheet({ title: `Renommer ${what}`, label: 'Nom', value: old, ok: 'Renommer' });
+  if (!v) return;
+  const name = cleanName(v);
+  if (!name || name === old) return;
+  const to = [...segs.slice(0, -1), name];
+  const id = S.tree.idAt(segs);
+  const other = S.tree.idAt(to);
+  if (other && other !== id) return toast(`« ${name} » existe déjà à cet endroit.`, { error: true });
+  run(async () => {
+    if (id) await S.drive.rename(id, name);
+    await S.meta.update((d) => { applyFolderChange(d.settings, segs, to); movePathInfos(d, segs, to); });
+    S.cfg = buildCfg();
+    followPath(segs, to);
+  }, 'Renommé');
+}
+
+// Supprime un dossier (corbeille OneDrive). Une matière ou catégorie prévue disparaît aussi de l'affichage.
+async function deleteAt(segs) {
+  const id = S.tree.idAt(segs);
+  const n = S.tree.filesUnder(segs).length;
+  const name = segs[segs.length - 1];
+  const ok = await confirmSheet({
+    title: `Supprimer « ${name} » ?`,
+    text: (n ? `Ce dossier contient ${plural(n, 'fichier', 'fichiers')}. ` : '') + (id ? 'Tout part dans la corbeille OneDrive, récupérable pendant 30 jours.' : 'Il ne sera plus affiché. Pour le retrouver, crée un dossier du même nom.'),
+    ok: 'Supprimer', danger: true,
+  });
+  if (!ok) return;
+  run(async () => {
+    if (id) await S.drive.remove(id);
+    await S.meta.update((d) => { applyFolderChange(d.settings, segs, null); });
+    S.cfg = buildCfg();
+    followPath(segs, null);
+  }, id ? 'Supprimé (corbeille OneDrive)' : 'Supprimé');
+}
+
+// Tous les dossiers visibles, pour choisir une destination.
+function allFolders() {
+  const out = [];
+  for (const it of S.tree.items.values()) {
+    if (!it.folder || it.id === S.tree.rootId) continue;
+    const p = S.tree.path(it.id);
+    if (!p.length || p.some((x) => x.startsWith('.'))) continue;
+    out.push({ it, p });
+  }
+  return out.sort((a, b) => cmpName(a.p.join('/'), b.p.join('/')));
+}
+
+// Déplace un fichier ou un dossier dans n'importe quel dossier (ou à la racine).
+async function moveItem(it) {
+  // Le menu se ferme d'abord (retour dans l'historique) ; sinon ce retour fermerait aussi le sélecteur.
+  if (sheetOpen()) { closeSheet(); await new Promise((r) => setTimeout(r, 250)); }
+  const from = S.tree.path(it.id);
+  const parent = from.slice(0, -1);
+  const opts = [{ v: '', l: APP.rootFolder, hint: 'Racine' }, ...allFolders()
+    .filter(({ p }) => !(it.folder && p.length >= from.length && sameSegs(p.slice(0, from.length), from)))
+    .map(({ p }) => ({ v: p.join('/'), l: p[p.length - 1], hint: p.length > 1 ? p.slice(0, -1).join(' › ') : '' }))];
+  const v = await choose({ title: `Déplacer « ${it.name} » vers…`, options: opts, value: parent.join('/') });
+  if (v == null) return;
+  const dest = v ? v.split('/') : [];
+  if (sameSegs(dest, parent)) return;
+  const to = [...dest, it.name];
+  if (S.tree.idAt(to)) return toast(`« ${it.name} » existe déjà dans ce dossier.`, { error: true });
+  run(async () => {
+    await S.drive.move(it.id, S.tree.idAt(dest));
+    await S.meta.update((d) => { if (it.folder) applyFolderChange(d.settings, from, to); movePathInfos(d, from, to); });
+    S.cfg = buildCfg();
+    followPath(from, to);
+  }, 'Déplacé');
+}
+
 async function deleteItem(it) {
+  if (it.folder) return deleteAt(S.tree.path(it.id));
   const n = it.folder ? S.tree.filesUnder(S.tree.path(it.id)).length : 0;
   const ok = await confirmSheet({
     title: `Supprimer « ${it.name} » ?`,
@@ -887,7 +1019,10 @@ async function deleteItem(it) {
 
 async function newFolder(segs) {
   const name = await promptSheet({ title: 'Nouveau dossier', label: 'Nom du dossier', placeholder: 'ex. Chapitre 3 – Suites', ok: 'Créer' });
-  if (name) run(() => S.drive.ensureFolder([...segs, cleanName(name)]), 'Dossier créé');
+  if (!name) return;
+  const n = cleanName(name);
+  if (S.tree.idAt([...segs, n])) return toast(`« ${n} » existe déjà ici.`, { error: true });
+  run(async () => { await S.drive.ensureFolder([...segs, n]); S.cfg = buildCfg(); }, 'Dossier créé');
 }
 
 async function run(fn, okMsg) {
@@ -906,11 +1041,13 @@ async function run(fn, okMsg) {
 const chip = (f, v, on, label) => `<button type="button" class="chip${on ? ' on' : ''}" data-f="${f}" data-v="${esc(v)}">${label}</button>`;
 
 function classFormHtml(st) {
-  const c = st.category && cat(st.category);
+  const c = st.category && cat(st.category, st.subject);
+  const s0 = st.subject && subj(st.subject);
+  const catOpts = s0 ? cats(s0.id).filter((x) => catShown(s0, x) || x.id === st.category) : CATEGORIES;
   const row = (label, html) => `<div class="frow"><div class="flabel">${label}</div><div class="chips">${html}</div></div>`;
   return [
-    row('Matière', S.cfg.subjects.map((s) => chip('subject', s.id, st.subject === s.id, `<i class="dot" ${tint(s)}></i>${esc(s.short)}`)).join('')),
-    row('Catégorie', CATEGORIES.map((x) => chip('category', x.id, st.category === x.id, esc(x.name))).join('')),
+    row('Matière', S.cfg.subjects.filter((s) => shown(s) || s.id === st.subject).map((s) => chip('subject', s.id, st.subject === s.id, `<i class="dot" ${tint(s)}></i>${esc(s.short)}`)).join('')),
+    row('Catégorie', catOpts.map((x) => chip('category', x.id, st.category === x.id, esc(x.name))).join('')),
     c && c.split ? row('Type', PARTS.map((p) => chip('part', p.id, (st.part || 'enonces') === p.id, esc(p.name))).join('')) : '',
     row('Lycée', [chip('lycee', '', !st.lycee, 'Non précisé'), ...S.cfg.lycees.map((l) => chip('lycee', l, st.lycee === l, esc(l))),
       `<button type="button" class="chip add" data-addlycee>${I.plus}<span>Lycée</span></button>`].join('')),

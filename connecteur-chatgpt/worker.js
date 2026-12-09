@@ -6,24 +6,25 @@
 // - Ce serveur relaie l'OAuth vers Microsoft (en retirant les paramètres que Microsoft refuse)
 //   puis traduit les outils MCP en appels Microsoft Graph avec le jeton reçu.
 
+import { SUBJECTS, CATEGORIES, SUBJECT_COLORS } from '../src/config.js';
+import { subjectList, catList, applyFolderChange, showSubject, showCat, setSubjectName, setCatName, hideSubject, hideCat } from '../src/layout.js';
+
 const CLIENT_ID = 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8'; // inscription Azure « Classeur » (la même que l'app)
 const MS = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.1.1';
-
-const SUBJECTS = ['Mathématiques', 'Physique', 'Chimie', "Sciences de l'ingénieur", 'Anglais', 'Français', 'Informatique', 'TIPE', 'Arabe', 'Général'];
-const CATS = ['Cours', 'TD', 'TP', 'DL', 'DS', 'Colles', 'Livres', 'Ressources externes', 'Autres'];
+const VERSION = '1.2.0';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
 
-Arborescence : <Matière>/<Catégorie>/… avec
-- Matières (noms exacts) : ${SUBJECTS.join(', ')}. Une nouvelle matière = un nouveau dossier à la racine.
-- Catégories (noms exacts) : ${CATS.join(', ')}.
-- Seuls TD, TP, DL, DS et Colles ont les sous-dossiers « Énoncés » et « Corrigés » (avec accents).
+L'arborescence est LIBRE : l'utilisateur (et toi à sa demande) peut créer, renommer, déplacer ou supprimer n'importe quel dossier, y compris les matières et catégories prévues. Les outils « renommer », « deplacer » et « mettre_a_la_corbeille » mettent l'app à jour toute seule (un renommage de matière garde sa couleur et ses catégories). L'outil « structure » donne les noms actuels.
+Modèle de départ (à suivre sauf si l'utilisateur a changé la structure ou demande autre chose) : <Matière>/<Catégorie>/… avec
+- Matières prévues : ${SUBJECTS.map((s) => s.name).join(', ')}. Tout dossier créé à la racine devient une carte dans l'app (matière ou autre sujet).
+- Catégories prévues dans chaque matière : ${CATEGORIES.map((c) => c.name).join(', ')}.
+- TD, TP, DL, DS et Colles ont les sous-dossiers « Énoncés » et « Corrigés » (avec accents).
 - Documents d'un autre professeur ou lycée : <Matière>/Ressources externes/<Nom du prof>/<Ch. NN Titre>/ (énoncé et corrigé côte à côte, corrigé nommé « Corrigé - <titre>.pdf »).
 - Programme officiel : <Matière>/Ressources externes/Programme officiel/.
 - Chapitres : « Ch. NN Titre » (deux chiffres). Noms de fichiers courts, numéro en premier : « DL4 - Continuité uniforme.pdf ».
@@ -438,6 +439,25 @@ async function restorePrevious(g, id) {
   await g.req('POST', `/me/drive/items/${id}/versions/${prev.id}/restoreVersion`);
 }
 
+// La structure affichée par l'app (noms des matières/catégories, éléments supprimés) suit les dossiers.
+async function layoutChange(g, from, to) {
+  const { data } = await readMeta(g);
+  const probe = structuredClone(data.settings || {});
+  if (!applyFolderChange(probe, split(from), to == null ? null : split(to))) return false;
+  await updateMeta(g, (d) => { applyFolderChange(d.settings, split(from), to == null ? null : split(to)); });
+  return true;
+}
+// Élément prévu (matière ou catégorie) désigné par un chemin, même sans dossier.
+function layoutTarget(settings, path) {
+  const segs = split(path);
+  const n = (x) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const s = subjectList(settings).find((x) => n(x.name) === n(segs[0] || ''));
+  if (!s) return null;
+  if (segs.length === 1) return { s };
+  const c = segs.length === 2 && catList(settings, s.id).find((x) => n(x.name) === n(segs[1]));
+  return c ? { s, c } : null;
+}
+
 // ---------------------------------------------------------------- Outils
 const pathProp = (desc) => ({ type: 'string', description: desc });
 const RO = { readOnlyHint: true, openWorldHint: false };
@@ -543,36 +563,51 @@ const TOOLS = [
       if (it.folder && (to + '/').startsWith(from + '/')) throw new Error('Impossible de déplacer un dossier dans lui-même');
       await g.req('PATCH', `/me/drive/items/${it.id}`, { body: { parentReference: { id: dest.id }, name, '@microsoft.graph.conflictBehavior': 'fail' } });
       await movePathMeta(g, from, to).catch(() => {});
-      return `Déplacé : ${from} → ${to}`;
+      const lay = it.folder && await layoutChange(g, from, to).catch(() => false);
+      return `Déplacé : ${from} → ${to}${lay ? ' (affichage de l\'app mis à jour)' : ''}`;
     },
   },
   {
     name: 'renommer',
     title: 'Renommer',
-    description: 'Renomme un fichier ou un dossier sur place.',
+    description: 'Renomme un fichier ou un dossier sur place, y compris une matière ou une catégorie (l\'app suit : couleur et catégories conservées). Marche aussi pour une matière/catégorie prévue qui n\'a pas encore de dossier.',
     inputSchema: { type: 'object', required: ['chemin', 'nouveau_nom'], properties: { chemin: pathProp('Élément à renommer.'), nouveau_nom: { type: 'string', description: 'Nouveau nom (avec l\'extension pour un fichier).' } } },
     annotations: WR,
     async run(g, a) {
       guard(a.chemin, 'renommer');
       checkName(a.nouveau_nom);
-      const it = await g.item(a.chemin);
-      await g.req('PATCH', `/me/drive/items/${it.id}`, { body: { name: a.nouveau_nom, '@microsoft.graph.conflictBehavior': 'fail' } });
       const from = split(a.chemin).join('/');
       const to = [...split(a.chemin).slice(0, -1), a.nouveau_nom].join('/');
+      const it = await g.item(a.chemin).catch((e) => { if (e.status === 404) return null; throw e; });
+      if (!it) {
+        const t = layoutTarget((await readMeta(g)).data.settings || {}, from);
+        if (!t) throw new Error('Introuvable (vérifie le chemin)');
+        await updateMeta(g, (d) => { if (t.c) setCatName(d.settings, t.s.id, t.c.id, a.nouveau_nom); else setSubjectName(d.settings, t.s, a.nouveau_nom); });
+        return `Renommé dans l'app : ${from} → ${to} (pas encore de dossier ; il sera créé sous ce nom au premier fichier).`;
+      }
+      await g.req('PATCH', `/me/drive/items/${it.id}`, { body: { name: a.nouveau_nom, '@microsoft.graph.conflictBehavior': 'fail' } });
       await movePathMeta(g, from, to).catch(() => {});
-      return `Renommé : ${from} → ${to}`;
+      const lay = it.folder && await layoutChange(g, from, to).catch(() => false);
+      return `Renommé : ${from} → ${to}${lay ? ' (affichage de l\'app mis à jour)' : ''}`;
     },
   },
   {
     name: 'mettre_a_la_corbeille',
     title: 'Mettre à la corbeille',
-    description: 'Met un fichier ou un dossier dans la corbeille OneDrive (récupérable pendant 30 jours). Demande toujours confirmation à l\'utilisateur avant.',
+    description: 'Met un fichier ou un dossier dans la corbeille OneDrive (récupérable pendant 30 jours), y compris une matière ou une catégorie prévue (elle disparaît aussi de l\'app ; si elle n\'a pas de dossier, elle est seulement retirée de l\'affichage). Demande toujours confirmation à l\'utilisateur avant.',
     inputSchema: { type: 'object', required: ['chemin'], properties: { chemin: pathProp('Élément à mettre à la corbeille.') } },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async run(g, a) {
       guard(a.chemin, 'supprimer');
-      const it = await g.item(a.chemin);
+      const it = await g.item(a.chemin).catch((e) => { if (e.status === 404) return null; throw e; });
+      if (!it) {
+        const t = layoutTarget((await readMeta(g)).data.settings || {}, a.chemin);
+        if (!t) throw new Error('Introuvable (vérifie le chemin)');
+        await updateMeta(g, (d) => { if (t.c) hideCat(d.settings, t.s.id, t.c.id); else hideSubject(d.settings, t.s); });
+        return `Retiré de l'app : ${split(a.chemin).join('/')} (il n'avait pas de dossier). Pour le rétablir : outil « reglages », action « retablir ».`;
+      }
       await g.req('DELETE', `/me/drive/items/${it.id}`);
+      if (it.folder) await layoutChange(g, split(a.chemin).join('/'), null).catch(() => {});
       return `Mis à la corbeille : ${split(a.chemin).join('/')}${it.folder ? ` (${it.folder.childCount} éléments)` : ''}. Récupérable depuis la corbeille OneDrive.`;
     },
   },
@@ -727,6 +762,81 @@ const TOOLS = [
         }
       });
       return `Infos mises à jour pour ${paths.length} fichier(s).`;
+    },
+  },
+  {
+    name: 'structure',
+    title: 'Structure de l\'app',
+    description: 'Montre comment l\'app organise le Classeur : matières affichées (noms actuels), matières et catégories supprimées ou renommées, lycées et années disponibles. À lire avant de réorganiser.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: RO,
+    async run(g) {
+      const st = (await readMeta(g)).data.settings || {};
+      const all = withPaths(await g.all());
+      const exists = (p) => all.some((x) => x.folder && x.path.toLowerCase() === p.toLowerCase());
+      const subs = subjectList(st);
+      const roots = all.filter((x) => x.folder && !x.path.includes('/') && !PROTECTED(x.path));
+      const lines = ['Matières et dossiers affichés à l\'accueil :'];
+      for (const s of subs) {
+        if (s.hidden && !exists(s.name)) continue;
+        const cs = catList(st, s.id);
+        const renamed = cs.filter((c) => c.name !== CATEGORIES.find((d) => d.id === c.id).name).map((c) => `${CATEGORIES.find((d) => d.id === c.id).name} → ${c.name}`);
+        const gone = cs.filter((c) => c.hidden && !exists(s.name + '/' + c.name)).map((c) => c.name);
+        lines.push(`- ${s.name}${s.extra ? ' (matière ajoutée)' : ''}${exists(s.name) ? '' : ' (pas encore de dossier)'}${renamed.length ? ` ; catégories renommées : ${renamed.join(', ')}` : ''}${gone.length ? ` ; catégories supprimées : ${gone.join(', ')}` : ''}`);
+      }
+      for (const r of roots) if (!subs.some((s) => s.name.toLowerCase() === r.name.toLowerCase())) lines.push(`- ${r.name} (dossier libre)`);
+      const del = subs.filter((s) => s.hidden && !exists(s.name)).map((s) => s.name);
+      if (del.length) lines.push('Matières supprimées (rétablir avec « reglages ») : ' + del.join(', '));
+      lines.push('Catégories prévues par matière : ' + CATEGORIES.map((c) => c.name).join(', ') + ' (sauf renommées/supprimées ci-dessus).');
+      lines.push('Lycées : ' + ((st.lycees || []).join(', ') || 'aucun'));
+      lines.push('Années : ' + (st.years || ['MPSI', 'MP']).join(', '));
+      return lines.join('\n');
+    },
+  },
+  {
+    name: 'reglages',
+    title: 'Réglages de l\'app',
+    description: 'Modifie les réglages de l\'app, comme dans son écran Réglages : listes des lycées et des années, ajout d\'une matière (carte colorée avec catégories), rétablissement d\'une matière ou catégorie supprimée.',
+    inputSchema: { type: 'object', required: ['action'], properties: {
+      action: { type: 'string', enum: ['ajouter_lycee', 'retirer_lycee', 'ajouter_annee', 'retirer_annee', 'ajouter_matiere', 'retablir'], description: 'Action à faire.' },
+      valeur: { type: 'string', description: 'Nom du lycée, de l\'année (ex. « MP* ») ou de la matière ; pour « retablir », chemin de la matière ou catégorie supprimée (ex. « Physique » ou « Physique/TP »).' },
+    } },
+    annotations: WR,
+    async run(g, a) {
+      const v = String(a.valeur || '').trim();
+      if (!v) throw new Error('Indique « valeur »');
+      const same = (x, y) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase() === y.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      let msg = '';
+      if (a.action === 'ajouter_matiere') {
+        checkName(v);
+        await updateMeta(g, (d) => {
+          const st = d.settings;
+          if (subjectList(st).some((s) => same(s.name, v))) { msg = `La matière « ${v} » existe déjà.`; return; }
+          const list = (st.extraSubjects ||= []);
+          const id = 'x-' + v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Date.now().toString(36);
+          list.push({ id, name: v, short: v, abbr: v.slice(0, 2), color: SUBJECT_COLORS[(SUBJECTS.length + list.length) % SUBJECT_COLORS.length] });
+        });
+        if (!msg) { await g.ensureFolder(v); msg = `Matière ajoutée : ${v} (dossier créé, catégories proposées dans l'app).`; }
+        return msg;
+      }
+      if (a.action === 'retablir') {
+        const segs = split(v);
+        await updateMeta(g, (d) => {
+          const s = subjectList(d.settings).find((x) => same(x.name, segs[0] || ''));
+          if (!s) { msg = 'Matière inconnue : ' + segs[0]; return; }
+          if (segs.length === 1) { showSubject(d.settings, s.id); msg = `Matière rétablie : ${s.name}`; return; }
+          const c = catList(d.settings, s.id).find((x) => same(x.name, segs[1]));
+          if (!c) { msg = 'Catégorie inconnue : ' + segs[1]; return; }
+          showCat(d.settings, s.id, c.id); msg = `Catégorie rétablie : ${s.name}/${c.name}`;
+        });
+        return msg;
+      }
+      const key = a.action.endsWith('lycee') ? 'lycees' : 'years';
+      await updateMeta(g, (d) => {
+        const cur = d.settings[key] || (key === 'years' ? ['MPSI', 'MP'] : []);
+        d.settings[key] = a.action.startsWith('ajouter') ? (cur.some((x) => same(x, v)) ? cur : [...cur, v]) : cur.filter((x) => !same(x, v));
+      });
+      return `${key === 'lycees' ? 'Lycées' : 'Années'} mis à jour.`;
     },
   },
   {

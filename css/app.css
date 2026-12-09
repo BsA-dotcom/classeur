@@ -596,6 +596,8 @@ body.viewing { overflow: hidden; }
 .picker-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .picker-l small { color: var(--muted); font-weight: 400; font-size: 12px; }
 .picker-check svg { width: 18px; height: 18px; display: block; }
+.picker.center .picker-backdrop { background: rgba(0,0,0,.3); }
+.picker.center .picker-panel { left: 0; right: 0; top: 12vh; margin: 0 auto; width: min(460px, 92vw); max-height: 72vh; }
 .picker-title { padding: 6px 12px 10px; font-weight: 650; font-size: 16px; }
 /* Téléphone : panneau en bas, grandes lignes */
 .picker.bottom .picker-backdrop { background: rgba(0,0,0,.4); opacity: 0; transition: opacity .16s; }
@@ -611,3 +613,14 @@ body.viewing { overflow: hidden; }
 .picker.bottom .picker-opt + .picker-opt { margin-top: 2px; }
 .picker.bottom .picker-opt .dot { width: 11px; height: 11px; }
 @media (max-width: 860px) { .pickbtn { max-width: 100%; height: 38px; } }
+
+/* ============ Structure modifiable ============ */
+.subj-head .subj-txt { flex: 1; min-width: 0; }
+.subj-more { margin: -6px -6px -6px 0; color: var(--muted); flex: none; }
+.cat-cell { display: flex; align-items: center; }
+.cat-cell a { flex: 1; min-width: 0; }
+.cat-more { color: var(--muted); margin-right: 6px; flex: none; }
+@media (max-width: 860px) {
+  .subj-head { position: relative; }
+  .subj-more { position: absolute; top: -4px; right: -4px; margin: 0; }
+}

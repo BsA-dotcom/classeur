@@ -119,7 +119,7 @@ export function analyze(dirs, name, fallbackSubject, forced) {
     for (let i = si + 1; i < dirs.length && !r.category; i++) {
       if (CHAPTER.test(words(dirs[i]))) continue; // « Ch. 3 Suites » : un chapitre, pas une catégorie
       const w = ' ' + words(dirs[i]) + ' ';
-      const c = CATEGORIES.find((x) => sameName(x.name, dirs[i]) || (x.match && new RegExp(x.match).test(w)));
+      const c = (r.subject ? D.cats(r.subject) : CATEGORIES).find((x) => sameName(x.name, dirs[i])) || CATEGORIES.find((x) => sameName(x.name, dirs[i]) || (x.match && new RegExp(x.match).test(w)));
       if (c) { r.category = c.id; used.add(i); }
     }
     if (!r.category) r.category = D.guess(name).category || 'autres';
@@ -137,7 +137,7 @@ export function analyze(dirs, name, fallbackSubject, forced) {
 function destOf(r) {
   const s = D.subj(r.subject);
   if (!s) return null;
-  const c = CATEGORIES.find((x) => x.id === r.category);
+  const c = D.cat(r.category, r.subject);
   const out = [s.name, c.name];
   if (c.split) out.push(PARTS.find((p) => p.id === (r.part || 'enonces')).name);
   return [...out, ...r.sub.map(cleanName)];

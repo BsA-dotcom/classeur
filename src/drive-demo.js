@@ -101,13 +101,18 @@ export class DemoDrive {
 
   async rename(id, name) {
     const it = this.items.get(id);
-    it.name = this._unique(it.parentId, name);
+    const pid = it.parentId;
+    it.parentId = null;
+    it.name = this._unique(pid, name);
+    it.parentId = pid;
   }
 
   async move(id, parentId, name) {
     const it = this.items.get(id);
+    const n = name || it.name;
+    it.parentId = null; // l'élément ne doit pas se gêner lui-même
+    it.name = this._unique(parentId, n);
     it.parentId = parentId;
-    it.name = this._unique(parentId, name || it.name);
   }
 
   async remove(id) {

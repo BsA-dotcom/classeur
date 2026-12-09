@@ -135,10 +135,10 @@ export function choose({ title = '', options, value, anchor }) {
   return new Promise((resolve) => {
     const mobile = matchMedia('(max-width: 860px)').matches;
     const el = document.createElement('div');
-    el.className = 'picker' + (mobile ? ' bottom' : '');
+    el.className = 'picker' + (mobile ? ' bottom' : anchor ? '' : ' center');
     el.innerHTML = `<div class="picker-backdrop"></div>
       <div class="picker-panel" role="listbox" aria-label="${title.replace(/"/g, '&quot;')}">
-        ${mobile && title ? `<div class="picker-title">${title}</div>` : ''}
+        ${(mobile || !anchor) && title ? `<div class="picker-title">${title.replace(/</g, '&lt;')}</div>` : ''}
         <div class="picker-list">${options.map((o, i) => `
           <button type="button" class="picker-opt${o.v === value ? ' on' : ''}" data-i="${i}" role="option" aria-selected="${o.v === value}">
             ${o.dot ? `<i class="dot" style="--c:${o.dot}"${o.paper ? ' data-tint="paper"' : ''}></i>` : ''}
