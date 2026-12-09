@@ -4,7 +4,7 @@
 
 export const APP = {
   name: 'Classeur',
-  version: '1.5.0',
+  version: '1.6.0',
   // Identifiant de l'application enregistrée sur Azure (portal.azure.com > App registrations).
   // Laisser vide : l'app le demandera au premier lancement.
   clientId: 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8',
@@ -59,10 +59,12 @@ export const CATEGORIES = [
     match: '\\bdst? ?\\d*\\b|devoirs? surveilles?' },
   { id: 'colles',     name: 'Colles',              long: 'Colles (khôlles)',    split: true,
     match: '\\bk?h?olles?\\b|\\bcolles?\\b' },
+  { id: 'annales',    name: 'Annales',             long: 'Sujets de concours et corrigés',
+    match: '\\bannales?\\b|\\bsujets? (de )?concours\\b|\\bconcours\\b' },
   { id: 'livres',     name: 'Livres',              long: 'Livres et manuels',
     match: '\\blivres?\\b|\\bmanuel\\b|\\bbook\\b' },
-  { id: 'ressources', name: 'Ressources externes', long: 'Sites, autres lycées, annales, vidéos',
-    match: '\\bannales?\\b|\\bressources?\\b|\\bconcours\\b|\\bprogrammes? (officiels?|de)\\b' },
+  { id: 'ressources', name: 'Ressources externes', long: 'Sites, autres lycées, vidéos',
+    match: '\\bressources?\\b|\\bprogrammes? (officiels?|de)\\b' },
   { id: 'autres',     name: 'Autres',              long: 'Tout le reste' },
 ];
 

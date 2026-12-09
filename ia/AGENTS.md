@@ -16,6 +16,7 @@ Classeur/
     DL/       Énoncés/   Corrigés/
     DS/       Énoncés/   Corrigés/
     Colles/   Énoncés/   Corrigés/
+    Annales/
     Livres/
     Ressources externes/
     Autres/
@@ -23,12 +24,18 @@ Classeur/
 
 - Matières reconnues (noms exacts des dossiers) : `Mathématiques`, `Physique`, `Chimie`,
   `Sciences de l'ingénieur`, `Anglais`, `Français`, `Informatique`, `TIPE`, `Arabe`, `Général`.
-- Catégories (noms exacts) : `Cours`, `TD`, `TP`, `DL`, `DS`, `Colles`, `Livres`, `Ressources externes`, `Autres`.
+- Catégories (noms exacts) : `Cours`, `TD`, `TP`, `DL`, `DS`, `Colles`, `Annales`, `Livres`, `Ressources externes`, `Autres`.
 - Seuls TD, TP, DL, DS et Colles ont les sous-dossiers `Énoncés` et `Corrigés` (avec accents).
 - Sous-dossiers libres autorisés en dessous (ex. `Mathématiques/TD/Énoncés/Ch. 03 Suites/`).
 - Documents d'un autre professeur ou d'un autre lycée : `<Matière>/Ressources externes/<Nom du prof>/<Ch. NN Titre>/`,
   énoncé et corrigé côte à côte dans le dossier du chapitre (corrigé nommé `Corrigé - <titre>.pdf`).
 - Programme officiel : `<Matière>/Ressources externes/Programme officiel/`.
+- Annales de concours : `<Matière>/Annales/<Concours>/<Session> - <Épreuve> - <Titre>/` avec `Énoncé.pdf`
+  et `Corrigé - <Auteur>.pdf` côte à côte. Leurs infos (concours, session, thèmes) sont dans
+  `.classeur/donnees.json` > `chemins` > `"<chemin du fichier>"` : `{"concours": "CCINP", "session": "2024", "themes": [...]}`
+  (filtres de l'app). Quand tu ranges une annale, ajoute ces infos.
+- Tout est modifiable : matières et catégories peuvent être renommées ou supprimées (réglages dans
+  `donnees.json` > `settings.layout`). Respecte la structure existante plutôt que ce modèle.
 - Chapitres : `Ch. NN Titre` (numéro sur deux chiffres, pour un tri correct).
 - Chemins courts : moins de 250 caractères au total (limite de Windows).
 - Nouvelle matière : crée simplement un dossier à la racine de `Classeur` ; l'app l'affiche automatiquement.

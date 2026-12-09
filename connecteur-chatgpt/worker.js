@@ -15,7 +15,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
@@ -27,6 +27,7 @@ Modèle de départ (à suivre sauf si l'utilisateur a changé la structure ou de
 - TD, TP, DL, DS et Colles ont les sous-dossiers « Énoncés » et « Corrigés » (avec accents).
 - Documents d'un autre professeur ou lycée : <Matière>/Ressources externes/<Nom du prof>/<Ch. NN Titre>/ (énoncé et corrigé côte à côte, corrigé nommé « Corrigé - <titre>.pdf »).
 - Programme officiel : <Matière>/Ressources externes/Programme officiel/.
+- Annales de concours : <Matière>/Annales/<Concours>/<Session> - <Épreuve> - <Titre>/ avec « Énoncé.pdf » et « Corrigé - <Auteur>.pdf » côte à côte ; renseigne concours, session et thèmes avec « infos_fichier » (filtres de l'app).
 - Chapitres : « Ch. NN Titre » (deux chiffres). Noms de fichiers courts, numéro en premier : « DL4 - Continuité uniforme.pdf ».
 - Pas de caractères " * : < > ? / \\ | # % dans les noms. Chemins de moins de 250 caractères.
 - Ne touche jamais au dossier .classeur ni aux fichiers AGENTS.md et CLAUDE.md.
@@ -735,16 +736,19 @@ const TOOLS = [
   },
   {
     name: 'infos_fichier',
-    title: 'Lycée et année',
-    description: 'Renseigne le lycée d\'origine et/ou l\'année (MPSI, MP…) d\'un fichier ou de tous les fichiers d\'un dossier. Affichés et filtrables dans l\'app.',
+    title: 'Infos d\'un fichier',
+    description: 'Renseigne les infos d\'un fichier ou de tous les fichiers d\'un dossier, affichées et filtrables dans l\'app : lycée d\'origine, année (MPSI, MP…) et, pour les annales, concours, session (année du concours) et thèmes.',
     inputSchema: { type: 'object', required: ['chemin'], properties: {
       chemin: pathProp('Fichier ou dossier (toutes ses fichiers sont concernés).'),
       lycee: { type: 'string', description: 'Nom du lycée (ajouté à la liste des lycées s\'il est nouveau). Chaîne vide pour effacer.' },
       annee: { type: 'string', description: 'Année, ex. « MPSI » ou « MP ». Chaîne vide pour effacer.' },
+      concours: { type: 'string', description: 'Annales : concours, ex. « CCINP », « Mines-Ponts », « Centrale-Supélec », « X-ENS », « CNM (Maroc) ». Chaîne vide pour effacer.' },
+      session: { type: 'string', description: 'Annales : année du concours, ex. « 2024 ». Chaîne vide pour effacer.' },
+      themes: { type: 'array', items: { type: 'string' }, description: 'Annales : thèmes/chapitres, ex. [« Séries entières », « Algèbre linéaire »]. Liste vide pour effacer.' },
     } },
     annotations: WR,
     async run(g, a) {
-      if (a.lycee === undefined && a.annee === undefined) throw new Error('Indique « lycee » et/ou « annee »');
+      if ([a.lycee, a.annee, a.concours, a.session, a.themes].every((x) => x === undefined)) throw new Error('Indique au moins une info (lycee, annee, concours, session, themes)');
       const base = split(a.chemin).join('/');
       const it = await g.item(base);
       let paths = [base];
@@ -758,6 +762,9 @@ const TOOLS = [
           const cur = { ...(d.chemins[p] || {}) };
           if (a.lycee !== undefined) cur.lycee = a.lycee;
           if (a.annee !== undefined) cur.year = a.annee;
+          if (a.concours !== undefined) { if (a.concours) cur.concours = a.concours; else delete cur.concours; }
+          if (a.session !== undefined) { if (a.session) cur.session = String(a.session); else delete cur.session; }
+          if (a.themes !== undefined) { if (a.themes?.length) cur.themes = a.themes; else delete cur.themes; }
           d.chemins[p] = cur;
         }
       });

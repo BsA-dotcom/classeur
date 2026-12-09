@@ -19,7 +19,8 @@ const LS = {
 const S = {
   drive: null, auth: null, demo: false, tree: new Tree(), meta: null, cfg: null,
   cacheKey: null, syncing: null, error: null, lastSync: null, renderedVersion: -1,
-  filters: { year: LS.get('year.filter', ''), lycee: LS.get('lycee.filter', '') },
+  filters: { year: LS.get('year.filter', ''), lycee: LS.get('lycee.filter', ''),
+    concours: LS.get('concours.filter', ''), session: LS.get('session.filter', ''), theme: LS.get('theme.filter', '') },
   search: { q: '', subject: '', category: '', part: '' },
   sort: LS.get('sort', 'name'),
   thumbs: new Map(), account: null, installEvt: null, upload: null,
@@ -120,8 +121,34 @@ function guess(name) {
 
 const visible = (f) => {
   const m = fmeta(f);
-  return (!S.filters.year || m.year === S.filters.year) && (!S.filters.lycee || m.lycee === S.filters.lycee);
+  const F = S.filters;
+  return (!F.year || m.year === F.year) && (!F.lycee || m.lycee === F.lycee)
+    && (!F.concours || m.concours === F.concours) && (!F.session || String(m.session || '') === F.session)
+    && (!F.theme || (Array.isArray(m.themes) && m.themes.includes(F.theme)));
 };
+
+// Valeurs des filtres d'annales (concours, session, thème), avec le nombre de fichiers.
+let annIdx = { src: null, files: -1, v: null };
+function annalesIndex() {
+  const ch = S.meta?.data?.chemins;
+  if (annIdx.src === ch && annIdx.files === S.tree.version && annIdx.v) return annIdx.v;
+  const c = new Map(), se = new Map(), th = new Map();
+  const add = (m, k) => m.set(k, (m.get(k) || 0) + 1);
+  for (const f of S.tree.files()) {
+    const m = fmeta(f);
+    if (!m.concours && !m.session && !m.themes) continue;
+    if (m.concours) add(c, m.concours);
+    if (m.session) add(se, String(m.session));
+    for (const t of m.themes || []) add(th, t);
+  }
+  const list = (m, sort) => [...m.entries()].sort(sort).map(([v, n]) => ({ v, l: v, hint: plural(n, 'fichier', 'fichiers') }));
+  annIdx = { src: ch, files: S.tree.version, v: {
+    concours: list(c, (a, b) => b[1] - a[1] || cmpName(a[0], b[0])),
+    session: list(se, (a, b) => b[0].localeCompare(a[0])),
+    theme: list(th, (a, b) => cmpName(a[0], b[0])),
+  } };
+  return annIdx.v;
+}
 const vis = (list) => list.filter(visible);
 
 function sortFiles(list) {
@@ -399,7 +426,7 @@ function fileRow(f, { place = false, badgePart = false } = {}) {
   const c = info(f);
   const bits = [
     place ? placeLabel(f) : null,
-    m.lycee, m.year, fmtDate(f.ctime), fmtSize(f.size),
+    m.concours, m.session, m.lycee, m.year, fmtDate(f.ctime), fmtSize(f.size),
   ].filter(Boolean).map(esc).join(' · ');
   const badge = badgePart && c.part ? `<span class="tag ${c.part}">${c.part === 'corriges' ? 'Corrigé' : 'Énoncé'}</span>` : '';
   return `<div class="row file" data-open="${f.id}">
@@ -456,11 +483,25 @@ async function pickFilter(btn) {
   render();
 }
 
-function filterBar(extra = '') {
-  const y = S.cfg.years.length ? selectBox('year', 'Toutes les années', S.cfg.years, S.filters.year) : '';
-  const l = S.cfg.lycees.length ? selectBox('lycee', 'Tous les lycées', S.cfg.lycees, S.filters.lycee) : '';
-  if (!extra && !y && !l) return '';
-  return `<div class="filters">${extra}${y}${l}</div>`;
+// segs : dossier affiché. Les filtres d'annales n'apparaissent que là où il y a des annales
+// (ou s'ils sont déjà actifs), pour ne pas encombrer le reste de l'app.
+function filterBar(extra = '', segs = null) {
+  const F = S.filters;
+  const y = S.cfg.years.length ? selectBox('year', 'Toutes les années', S.cfg.years, F.year) : '';
+  const l = S.cfg.lycees.length ? selectBox('lycee', 'Tous les lycées', S.cfg.lycees, F.lycee) : '';
+  let a = '';
+  const idx = annalesIndex();
+  if (idx.concours.length || idx.session.length || idx.theme.length) {
+    const here = segs === 'all' || F.concours || F.session || F.theme
+      || (Array.isArray(segs) && segs.length && S.tree.filesUnder(segs).some((f) => { const m = fmeta(f); return m.concours || m.session; }));
+    if (here) {
+      a = (idx.concours.length ? selectBox('concours', 'Tous les concours', idx.concours, F.concours) : '')
+        + (idx.session.length ? selectBox('session', 'Toutes les sessions', idx.session, F.session) : '')
+        + (idx.theme.length ? selectBox('theme', 'Tous les thèmes', idx.theme, F.theme) : '');
+    }
+  }
+  if (!extra && !y && !l && !a) return '';
+  return `<div class="filters">${extra}${y}${l}${a}</div>`;
 }
 
 const empty = (title, text, btn = true) => `<div class="empty">
@@ -545,7 +586,7 @@ function viewSubject(s) {
       <p class="muted">${plural(all.length, 'fichier', 'fichiers')} · ${fmtSize(size)}</p></div></div>
       <button class="btn add-here" data-add>${I.plus}<span>Ajouter ici</span></button>
     </div>
-    <div class="toolbar">${filterBar()}<div class="toolbar-right">
+    <div class="toolbar">${filterBar('', [s.name])}<div class="toolbar-right">
       <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div></div>
     ${rows ? `<div class="card"><table class="matrix">
       <thead><tr><th></th><th>Énoncés</th><th>Corrigés</th><th>Total</th></tr></thead>
@@ -607,7 +648,7 @@ function viewBrowse(segs) {
       <button class="btn add-here" data-add>${I.plus}<span>Ajouter ici</span></button>
     </div>
     ${tabs}
-    <div class="toolbar">${filterBar()}<div class="toolbar-right">${sortBtn}
+    <div class="toolbar">${filterBar('', segs)}<div class="toolbar-right">${sortBtn}
       <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div></div>
     ${body}`;
 }
@@ -623,7 +664,7 @@ function viewRecent() {
 function viewSearch() {
   const q = words(S.search.q).split(' ').filter(Boolean);
   const sf = S.search;
-  const active = q.length || sf.subject || sf.category || sf.part || S.filters.year || S.filters.lycee;
+  const active = q.length || sf.subject || sf.category || sf.part || S.filters.year || S.filters.lycee || S.filters.concours || S.filters.session || S.filters.theme;
   let res = [];
   if (active) {
     res = vis(S.tree.files()).filter((f) => {
@@ -632,7 +673,8 @@ function viewSearch() {
       if (sf.category && c.category !== sf.category) return false;
       if (sf.part && c.part !== sf.part) return false;
       if (!q.length) return true;
-      const hay = words(f.name + ' ' + placeLabel(f) + ' ' + (fmeta(f).lycee || ''));
+      const fm = fmeta(f);
+      const hay = words(f.name + ' ' + placeLabel(f) + ' ' + (fm.lycee || '') + ' ' + (fm.concours || '') + ' ' + (fm.session || '') + ' ' + (fm.themes || []).join(' '));
       return q.every((t) => hay.includes(t));
     });
     res = sortFiles(res).slice(0, 300);
@@ -643,7 +685,7 @@ function viewSearch() {
   return `
     <div class="page-head"><div><h1>Recherche</h1>
       <p class="muted">${active ? plural(res.length, 'résultat', 'résultats') : 'Tape un nom, ou choisis des filtres.'}</p></div></div>
-    ${filterBar(extra)}
+    ${filterBar(extra, 'all')}
     ${active ? (res.length ? `<div class="list">${res.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun résultat', 'Essaie un autre mot ou retire un filtre.', false)) : ''}`;
 }
 

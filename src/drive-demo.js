@@ -1,6 +1,13 @@
 import { sleep, sameName, kindOf, baseOf, extOf } from './util.js';
 
 // Faux OneDrive en mémoire, pour essayer l'app sans compte. Rien n'est enregistré.
+// Annales d'exemple : dossier, concours, session, thèmes, fichiers.
+const ANNALES = [
+  ['Mathématiques/Annales/CCINP/2024 - Maths 1 - Séries entières et intégrales', 'CCINP', '2024', ['Séries entières', 'Intégrales à paramètre'], ['Énoncé.pdf', 'Corrigé - Florian Hatat.pdf']],
+  ['Mathématiques/Annales/Mines-Ponts/2023 - Maths 2 - Matrices nilpotentes', 'Mines-Ponts', '2023', ['Réduction des endomorphismes'], ['Énoncé.pdf', 'Corrigé - Mathieu Lerouge.pdf']],
+  ['Mathématiques/Annales/CNM (Maroc)/2022 - Maths 1 - Fonction zêta', 'CNM (Maroc)', '2022', ['Séries entières', 'Suites et séries de fonctions'], ['Énoncé.pdf']],
+  ['Informatique/Annales/X-ENS/2024 - Info A - Graphes et flots', 'X-ENS', '2024', ['Graphes', 'Python'], ['Énoncé.pdf', 'Corrigé - Erik Jacob.pdf']],
+];
 const SAMPLE = [
   ['Mathématiques/Cours', ['Ch1 - Logique et ensembles.pdf', 'Ch2 - Nombres complexes.pdf', 'Ch3 - Suites réelles.pdf']],
   ['Mathématiques/TD/Énoncés', ['TD1 - Logique.pdf', 'TD2 - Complexes.pdf', 'TD3 - Suites.pdf', 'TD4 - Continuité.pdf']],
@@ -26,6 +33,7 @@ const SAMPLE = [
   ['Orientation/Écoles', ['Classement des écoles.pdf']],
   ['Général/Autres', ['Emploi du temps S1.png', 'Calendrier des DS.pdf']],
   ['Général/Ressources externes', ['Annales concours 2024.zip']],
+  ...ANNALES.map(([d, , , , files]) => [d, files]),
 ];
 
 export class DemoDrive {
@@ -126,6 +134,11 @@ export class DemoDrive {
 
   async readJson(segs) {
     const k = segs.join('/');
+    if (!this.json.has(k) && k === '.classeur/donnees.json') {
+      const chemins = {};
+      for (const [d, concours, session, themes, files] of ANNALES) for (const f of files) chemins[d + '/' + f] = { concours, session, themes };
+      this.json.set(k, JSON.stringify({ version: 1, settings: {}, files: {}, chemins }));
+    }
     return this.json.has(k) ? { data: JSON.parse(this.json.get(k)), etag: 'x' } : null;
   }
 
