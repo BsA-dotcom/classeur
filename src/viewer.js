@@ -62,6 +62,7 @@ export function showViewer(f, ctx) {
         <button class="vzoom-val" data-v="fit" title="Ajuster à la largeur">100 %</button>
         <button class="icon-btn" data-v="in" aria-label="Zoomer">${I.plus}</button>
       </div>
+      ${ctx.onRecent ? `<button class="icon-btn" data-v="recent" title="Ouverts récemment" aria-label="Ouverts récemment">${I.clock}</button>` : ''}
       <button class="icon-btn" data-v="download" title="Télécharger" aria-label="Télécharger">${I.download}</button>
       <button class="icon-btn" data-v="menu" title="Plus d'actions" aria-label="Plus d'actions">${I.more}</button>
     </header>
@@ -79,8 +80,9 @@ export function showViewer(f, ctx) {
     if (v === 'close') ctx.onClose();
     if (v === 'download') ctx.onDownload(f);
     if (v === 'menu') ctx.onMenu(f);
+    if (v === 'recent') ctx.onRecent(b);
   });
-  const onKey = (ev) => { if (ev.key === 'Escape' && !sheetOpen()) ctx.onClose(); };
+  const onKey = (ev) => { if (ev.key === 'Escape' && !sheetOpen() && !document.querySelector('.picker')) ctx.onClose(); };
   document.addEventListener('keydown', onKey, true); // avant la fermeture des fenêtres
   cur.cleanup.push(() => document.removeEventListener('keydown', onKey, true));
 

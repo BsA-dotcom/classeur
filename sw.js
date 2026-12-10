@@ -1,6 +1,6 @@
 // Service worker : fonctionnement hors ligne + réception des fichiers partagés (Android).
 // Changer VERSION à chaque mise en ligne d'une nouvelle version.
-const VERSION = 'classeur-1.11.0';
+const VERSION = 'classeur-1.12.0';
 const SHELL = [
   './', 'index.html', 'redirect.html', 'manifest.webmanifest', 'css/app.css',
   'src/main.js', 'src/config.js', 'src/util.js', 'src/store.js', 'src/meta.js', 'src/auth.js',

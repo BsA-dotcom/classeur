@@ -644,10 +644,10 @@ function viewHome() {
     <div class="page-head"><div><h1>Mes fichiers</h1>
       <p class="muted">${plural(files.length, 'fichier', 'fichiers')} · ${fmtSize(total)}</p></div>
       <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div>
-    ${filterBar()}
-    ${files.length || others.length ? '' : empty('Aucun fichier pour l’instant', 'Ajoute tes cours, TD, DL… Ils seront rangés automatiquement dans ton OneDrive.')}
     ${opened.length ? `<section><div class="sec-row"><h2 class="sec">Ouverts récemment</h2><a class="more-link" href="#/recent">Tout voir</a></div>
       <div class="strip">${opened.map(recentCard).join('')}</div></section>` : ''}
+    ${filterBar()}
+    ${files.length || others.length ? '' : empty('Aucun fichier pour l’instant', 'Ajoute tes cours, TD, DL… Ils seront rangés automatiquement dans ton OneDrive.')}
     ${recents.length ? `<section><div class="sec-row"><h2 class="sec">Ajouts récents</h2><a class="more-link" href="#/recent/ajouts">Tout voir</a></div>
       <div class="strip">${recents.map(recentCard).join('')}</div></section>` : ''}
     <section><h2 class="sec">Matières et dossiers</h2><div class="subj-grid">${cards}</div></section>
@@ -1002,6 +1002,15 @@ function openFile(f) {
   location.hash = '#/f/' + encodeURIComponent(f.id);
 }
 
+// Bouton 🕒 de la visionneuse : passer directement à un autre fichier ouvert récemment.
+async function recentPicker(f, btn) {
+  const list = openedFiles().filter((x) => x.f.id !== f.id).slice(0, 15);
+  if (!list.length) return toast('Aucun autre fichier ouvert récemment.');
+  const id = await choose({ title: 'Ouverts récemment', anchor: btn,
+    options: list.map((x) => ({ v: x.f.id, l: x.f.name, hint: placeLabel(x.f) + ' · ' + fmtOpened(x.t) })) });
+  if (id) location.replace('#/f/' + encodeURIComponent(id));
+}
+
 function openViewerFor(id) {
   const f = S.tree.get(id);
   if (!f || f.folder) {
@@ -1012,7 +1021,7 @@ function openViewerFor(id) {
   }
   if (viewerFileId() === id) return;
   noteOpened(id);
-  showViewer(f, { drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onClose: leaveViewer });
+  showViewer(f, { drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onClose: leaveViewer, onRecent: (btn) => recentPicker(f, btn) });
 }
 
 function leaveViewer() {
