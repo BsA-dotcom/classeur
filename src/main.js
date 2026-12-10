@@ -520,6 +520,17 @@ function folderRow(it, segs) {
   </div>`;
 }
 
+// Petite carte (fichiers ouverts récemment) : miniature, nom, matière.
+function miniCard(f) {
+  const c = info(f);
+  const s = c.subject && subj(c.subject);
+  return `<div class="mcard" data-open="${f.id}" title="${esc(f.name)}">
+    ${thumb(f, 'small')}
+    <div class="mbody"><div class="mtitle">${esc(f.name)}</div>
+      <div class="rmeta">${s ? `<i class="dot" ${tint(s)}></i>` : ''}<span>${esc(placeLabel(f))}</span></div></div>
+  </div>`;
+}
+
 function recentCard(f) {
   const c = info(f);
   const s = c.subject && subj(c.subject);
@@ -666,12 +677,12 @@ function viewHome() {
   const opened = openedFiles().slice(0, 10).map((x) => x.f);
 
   return `
+    ${filterBar()}
     <div class="page-head"><div><h1>Mes fichiers</h1>
       <p class="muted">${plural(files.length, 'fichier', 'fichiers')} · ${fmtSize(total)}</p></div>
       <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div>
     ${opened.length ? `<section><div class="sec-row"><h2 class="sec">Ouverts récemment</h2></div>
-      <div class="strip">${opened.map(recentCard).join('')}</div></section>` : ''}
-    ${filterBar()}
+      <div class="strip mini">${opened.map(miniCard).join('')}</div></section>` : ''}
     ${files.length || others.length ? '' : empty('Aucun fichier pour l’instant', 'Ajoute tes cours, TD, DL… Ils seront rangés automatiquement dans ton OneDrive.')}
     ${recents.length ? `<section><div class="sec-row"><h2 class="sec">Ajouts récents</h2><a class="more-link" href="#/recent">Tout voir</a></div>
       <div class="strip">${recents.map(recentCard).join('')}</div></section>` : ''}

@@ -226,6 +226,13 @@ svg { flex: none; }
 .rmeta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rmore { position: absolute; top: 6px; right: 6px; background: color-mix(in srgb, var(--surface) 85%, transparent); width: 30px; height: 30px; opacity: 0; transition: opacity .12s; }
 .rcard:hover .rmore, .rmore:focus-visible { opacity: 1; }
+.strip.mini { grid-auto-columns: 210px; gap: 8px; }
+.mcard { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
+  cursor: pointer; scroll-snap-align: start; min-width: 0; transition: box-shadow .12s; }
+.mcard:hover { box-shadow: var(--shadow); }
+.mbody { min-width: 0; display: grid; gap: 2px; }
+.mtitle { font-weight: 560; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mcard .rmeta { font-size: 11.5px; }
 
 /* ============ Miniatures ============ */
 .thumb {
@@ -464,6 +471,7 @@ svg { flex: none; }
   .subj-head { flex-direction: column; align-items: flex-start; gap: 8px; }
   .subj-name { font-size: 14px; line-height: 1.25; }
   .subj-cats { display: none; }
+  .strip.mini { grid-auto-columns: 180px; }
   .strip { grid-auto-columns: 140px; margin: 0 -14px; padding: 0 14px 4px; scroll-padding: 14px; }
   .strip::-webkit-scrollbar { display: none; }
   .thumb.big { height: 100px; }
