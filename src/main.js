@@ -1,5 +1,5 @@
 import { APP, SUBJECTS, CATEGORIES, PARTS, DEFAULT_YEARS, SUBJECT_COLORS, subjectColor } from './config.js';
-import { esc, norm, words, sameName, sameSegs, fmtSize, fmtDate, fmtAgo, plural, extOf, baseOf, kindOf, kindLabel, hasThumb, cleanName, cmpName } from './util.js';
+import { esc, norm, words, sameName, sameSegs, fmtSize, fmtDate, fmtAgo, plural, extOf, baseOf, kindOf, kindLabel, hasThumb, cleanName, cmpName, debounce } from './util.js';
 import { Tree, kvGet, kvSet, kvClear } from './store.js';
 import { Meta } from './meta.js';
 import { createAuth } from './auth.js';
@@ -10,6 +10,7 @@ import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
 import { subjectList, catList, applyFolderChange, movePathInfos, showSubject } from './layout.js';
 import { Offline, LIMITS, persist, persisted } from './offline.js';
+import { smartSearch } from './smart.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LS = {
@@ -23,6 +24,7 @@ const S = {
   filters: { year: LS.get('year.filter', ''), lycee: LS.get('lycee.filter', ''),
     concours: LS.get('concours.filter', ''), session: LS.get('session.filter', ''), theme: LS.get('theme.filter', '') },
   search: { q: '', subject: '', category: '', part: '' },
+  scope: null, // recherche intelligente limitée au dossier affiché : { key, q }
   sort: LS.get('sort', 'name'),
   thumbs: new Map(), account: null, installEvt: null, upload: null, offline: null,
 };
@@ -283,6 +285,7 @@ function viewLogin(auth) {
   const app = viewGate(`
     <h1>Tes fichiers de prépa, rangés.</h1>
     <p class="muted">Connecte ton compte Microsoft : tout est rangé dans un seul dossier de ton OneDrive, « Applications/${esc(APP.rootFolder)} ». L’app n’a accès à rien d’autre.</p>
+    ${auth.error ? `<p class="err">${esc(auth.error)}</p>` : ''}
     <button class="btn primary block" id="login">Se connecter avec Microsoft</button>
     <button class="btn ghost block" id="demo">Essayer sans compte (démo)</button>
     ${APP.clientId ? '' : '<button class="linkish" id="reset">Changer l’ID d’application</button>'}`);
@@ -337,6 +340,7 @@ function mountShell() {
     else renderView();
   });
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') q.blur(); });
+  q.addEventListener('search', () => { if (!q.value && S.search.q) { S.search.q = ''; renderView(); } });
   $('#back').addEventListener('click', goUp);
   $('#sync-btn').addEventListener('click', () => sync(true));
   document.addEventListener('keydown', (e) => {
@@ -391,21 +395,52 @@ function render() {
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === r.name));
   $('#back').classList.toggle('show', r.name !== 'home');
   if (r.name !== 'search' && S.search.q) { S.search.q = ''; $('#q').value = ''; }
+  if (S.scope && !(r.name === 'browse' && S.scope.key === r.segs.join('/'))) S.scope = null;
   renderSide(r);
   renderView(r);
+  if (S.focusSq) {
+    S.focusSq = false;
+    const sq = $('#sq');
+    if (sq) { sq.focus(); sq.setSelectionRange(sq.value.length, sq.value.length); }
+  }
   setSyncUI(!!S.syncing);
 }
 
-function renderView(r = route()) {
+function renderView(r = route(), keepBox = false) {
   const v = $('#view');
   io?.disconnect();
   S.thumbQueue = [];
-  v.innerHTML = r.name === 'browse' ? viewBrowse(r.segs)
+  const html = r.name === 'browse' ? viewBrowse(r.segs)
     : r.name === 'recent' ? viewRecent()
     : r.name === 'search' ? viewSearch()
     : r.name === 'settings' ? viewSettings()
     : viewHome();
+  if (keepBox) patchView(v, html); else v.innerHTML = html;
   hydrateThumbs(v);
+}
+
+// Remplace la page en gardant tel quel le champ de recherche intelligente (pendant la frappe) :
+// le recréer ferait perdre le curseur et casserait la saisie du clavier du téléphone.
+function patchView(view, html) {
+  const keep = view.querySelector('.smartbox');
+  const tpl = document.createElement('div');
+  tpl.innerHTML = html;
+  const neu = tpl.querySelector('.smartbox');
+  const chain = (root, el) => { const c = []; for (let x = el; x && x !== root; x = x.parentElement) c.unshift(x); return c; };
+  const oc = keep ? chain(view, keep) : [], nc = neu ? chain(tpl, neu) : [];
+  if (!keep || !neu || oc.length !== nc.length || oc.some((x, i) => x.tagName !== nc[i].tagName)) { view.innerHTML = html; return; }
+  let op = view, np = tpl;
+  for (let d = 0; d < oc.length; d++) {
+    const ok = oc[d], nk = nc[d];
+    [...op.childNodes].forEach((n) => { if (n !== ok) n.remove(); });
+    const kids = [...np.childNodes];
+    const i = kids.indexOf(nk);
+    ok.before(...kids.slice(0, i));
+    ok.after(...kids.slice(i + 1));
+    if (d < oc.length - 1) ok.className = nk.className;
+    op = ok; np = nk;
+  }
+  keep.classList.toggle('on', neu.classList.contains('on'));
 }
 
 function renderSide(r) {
@@ -492,6 +527,16 @@ async function pickFilter(btn) {
 
 // segs : dossier affiché. Les filtres d'annales n'apparaissent que là où il y a des annales
 // (ou s'ils sont déjà actifs), pour ne pas encombrer le reste de l'app.
+// Champ de recherche intelligente. Sur la page Recherche : tout le Classeur ; dans un dossier : ce dossier ;
+// ailleurs (accueil, récents) : il emmène à la page Recherche.
+function smartBox(segs) {
+  const q = segs === 'all' ? S.search.q : Array.isArray(segs) && S.scope?.key === segs.join('/') ? S.scope.q : '';
+  const where = Array.isArray(segs) && segs.length ? `dans ${segs[segs.length - 1]}` : 'partout';
+  return `<label class="smartbox${q ? ' on' : ''}" title="Écris comme tu parles : « DL 3 maths », « exos chimie sup », « corrigés CCP proba depuis 2015 »…">
+    ${I.spark}<input id="sq" type="search" value="${esc(q)}" placeholder="Recherche intelligente ${esc(where)}…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>`;
+}
+const scopeQ = (segs) => (S.scope?.key === segs.join('/') ? S.scope.q.trim() : '');
+
 function filterBar(extra = '', segs = null) {
   const F = S.filters;
   const y = S.cfg.years.length ? selectBox('year', 'Toutes les années', S.cfg.years, F.year) : '';
@@ -507,8 +552,7 @@ function filterBar(extra = '', segs = null) {
         + (idx.theme.length ? selectBox('theme', 'Tous les thèmes', idx.theme, F.theme) : '');
     }
   }
-  if (!extra && !y && !l && !a) return '';
-  return `<div class="filters">${extra}${y}${l}${a}</div>`;
+  return `<div class="filters">${smartBox(segs)}${extra}${y}${l}${a}</div>`;
 }
 
 const empty = (title, text, btn = true) => `<div class="empty">
@@ -526,6 +570,33 @@ function crumbs(segs) {
 // ======================================================================
 // Vues
 // ======================================================================
+// Résultats de la recherche intelligente : ce qu'elle a compris, puis les fichiers.
+function smartResults(files, q) {
+  const S2 = S.cfg.subjects;
+  const st = S.meta?.settings;
+  const idx = annalesIndex();
+  const r = smartSearch(files, q, {
+    info, meta: (f) => fmeta(f), path: (f) => S.tree.path(f.id),
+    subjects: S2,
+    catNames: (cid) => S2.map((s) => catList(st, s.id).find((c) => c.id === cid)?.name).filter(Boolean),
+    years: S.cfg.years, lycees: S.cfg.lycees,
+    concours: idx.concours.map((o) => o.v), themes: idx.theme.map((o) => o.v),
+  });
+  if (r.empty) return { count: 0, html: '' };
+  const chip = (g) => `<span class="uchip${g.known ? '' : ' off'}" title="${esc(g.known ? `Tu as écrit « ${g.text} »` : `Rien ne correspond à « ${g.text} » : ignoré`)}">${g.subj ? `<i class="dot" ${tint(g.subj)}></i>` : ''}${esc(g.label)}</span>`;
+  const chips = r.groups.map(chip).join('') + (r.flags.recent ? '<span class="uchip">Plus récents d’abord</span>' : '');
+  let html = `<div class="understood"><span>Compris :</span>${chips}</div>`;
+  if (r.results.length) html += `<div class="list">${r.results.map((f) => fileRow(f, { place: true })).join('')}</div>`;
+  if (r.partial.length) {
+    const by = new Map();
+    for (const p of r.partial) { const k = p.lack.join(' · '); (by.get(k) || by.set(k, []).get(k)).push(p.f); }
+    html += `<section><h2 class="sec">${r.results.length ? 'Résultats proches' : 'Rien ne correspond à tout. Les plus proches'}</h2>
+      ${[...by].map(([k, fs]) => `<p class="muted small lack">Sans « ${esc(k)} »</p><div class="list">${fs.map((f) => fileRow(f, { place: true })).join('')}</div>`).join('')}</section>`;
+  }
+  if (!r.results.length && !r.partial.length) html += empty('Aucun résultat', 'Essaie d’autres mots, ou retire un filtre.', false);
+  return { count: r.results.length, html };
+}
+
 function viewHome() {
   const files = vis(S.tree.files());
   const total = files.reduce((a, f) => a + f.size, 0);
@@ -595,12 +666,12 @@ function viewSubject(s) {
     </div>
     <div class="toolbar">${filterBar('', [s.name])}<div class="toolbar-right">
       <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div></div>
-    ${rows ? `<div class="card"><table class="matrix">
+    ${scopeQ([s.name]) ? smartResults(all, scopeQ([s.name])).html : `${rows ? `<div class="card"><table class="matrix">
       <thead><tr><th></th><th>Énoncés</th><th>Corrigés</th><th>Total</th></tr></thead>
       <tbody>${rows}</tbody></table></div>` : ''}
     ${extraFolders.length || loose.length ? `<section><h2 class="sec">${rows ? 'Autres dossiers' : 'Dossiers'}</h2><div class="list">
       ${extraFolders.map((it) => folderRow(it, [s.name])).join('')}${sortFiles(loose).map((f) => fileRow(f)).join('')}</div></section>` : ''}
-    ${recents.length ? `<section><h2 class="sec">Derniers ajouts</h2><div class="list">${recents.map((f) => fileRow(f, { place: true })).join('')}</div></section>` : ''}`;
+    ${recents.length ? `<section><h2 class="sec">Derniers ajouts</h2><div class="list">${recents.map((f) => fileRow(f, { place: true })).join('')}</div></section>` : ''}`}`;
 }
 
 function viewBrowse(segs) {
@@ -643,7 +714,9 @@ function viewBrowse(segs) {
   }
 
   const sortBtn = `<button class="btn small ghost" data-act="sort">${I.sort}<span>${S.sort === 'date' ? 'Par date' : 'Par nom'}</span></button>`;
-  const body = folders.length || files.length
+  const sq = scopeQ(segs);
+  const body = sq ? smartResults(vis(S.tree.filesUnder(segs)), sq).html
+    : folders.length || files.length
     ? `<div class="list">${folders.map((it) => folderRow(it, segs)).join('')}${sortFiles(files).map((f) => fileRow(f, { badgePart: atCat })).join('')}</div>`
     : empty('Rien ici pour l’instant', 'Ajoute un fichier : il sera rangé dans ce dossier.');
 
@@ -669,31 +742,30 @@ function viewRecent() {
 }
 
 function viewSearch() {
-  const q = words(S.search.q).split(' ').filter(Boolean);
+  const q = S.search.q.trim();
   const sf = S.search;
-  const active = q.length || sf.subject || sf.category || sf.part || S.filters.year || S.filters.lycee || S.filters.concours || S.filters.session || S.filters.theme;
-  let res = [];
+  const active = q || sf.subject || sf.category || sf.part || S.filters.year || S.filters.lycee || S.filters.concours || S.filters.session || S.filters.theme;
+  let count = 0, body = '';
   if (active) {
-    res = vis(S.tree.files()).filter((f) => {
+    const pool = vis(S.tree.files()).filter((f) => {
       const c = info(f);
-      if (sf.subject && c.subject !== sf.subject) return false;
-      if (sf.category && c.category !== sf.category) return false;
-      if (sf.part && c.part !== sf.part) return false;
-      if (!q.length) return true;
-      const fm = fmeta(f);
-      const hay = words(f.name + ' ' + placeLabel(f) + ' ' + (fm.lycee || '') + ' ' + (fm.concours || '') + ' ' + (fm.session || '') + ' ' + (fm.themes || []).join(' '));
-      return q.every((t) => hay.includes(t));
+      return (!sf.subject || c.subject === sf.subject) && (!sf.category || c.category === sf.category) && (!sf.part || c.part === sf.part);
     });
-    res = sortFiles(res).slice(0, 300);
+    if (q) ({ count, html: body } = smartResults(pool, q));
+    else {
+      const res = sortFiles(pool).slice(0, 300);
+      count = res.length;
+      body = res.length ? `<div class="list">${res.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun résultat', 'Retire un filtre.', false);
+    }
   }
   const extra = selectBox('s:subject', 'Toutes les matières', S.cfg.subjects.map((s) => ({ v: s.id, l: s.name, dot: subjectColor(s), paper: s.color === 'paper' })), sf.subject)
     + selectBox('s:category', 'Toutes les catégories', CATEGORIES.map((c) => ({ v: c.id, l: c.name })), sf.category)
     + selectBox('s:part', 'Énoncés et corrigés', PARTS.map((p) => ({ v: p.id, l: p.name })), sf.part);
   return `
     <div class="page-head"><div><h1>Recherche</h1>
-      <p class="muted">${active ? plural(res.length, 'résultat', 'résultats') : 'Tape un nom, ou choisis des filtres.'}</p></div></div>
+      <p class="muted">${active ? plural(count, 'résultat', 'résultats') : 'Écris ce que tu cherches comme tu le dirais, ou choisis des filtres.'}</p></div></div>
     ${filterBar(extra, 'all')}
-    ${active ? (res.length ? `<div class="list">${res.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun résultat', 'Essaie un autre mot ou retire un filtre.', false)) : ''}`;
+    ${body}`;
 }
 
 function viewSettings() {
@@ -790,6 +862,22 @@ function onChange(e) {
   else { S.filters[k] = sel.value; LS.set(k + '.filter', sel.value); }
   render();
 }
+
+// Recherche intelligente (champ #sq de la barre de filtres).
+const smartRefresh = debounce(() => renderView(route(), true), 140);
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'sq') return;
+  const v = e.target.value;
+  const r = route();
+  if (r.name === 'search') { S.search.q = v; $('#q').value = v; smartRefresh(); }
+  else if (r.name === 'browse' && r.segs.length) { S.scope = { key: r.segs.join('/'), q: v }; smartRefresh(); }
+  else if (v.trim()) { S.search.q = v; $('#q').value = v; S.focusSq = true; location.hash = '#/search'; }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'sq') return;
+  if (e.key === 'Enter') e.target.blur();
+  if (e.key === 'Escape' && e.target.value) { e.target.value = ''; e.target.dispatchEvent(new Event('input', { bubbles: true })); }
+});
 
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('[data-form]');

@@ -286,6 +286,21 @@ svg { flex: none; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: -10px; }
 .toolbar-right { display: flex; gap: 4px; margin-left: auto; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Recherche intelligente (dans la barre de filtres) */
+.smartbox {
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--muted); flex: 1 1 240px; max-width: 360px; min-width: 0;
+}
+.smartbox:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.smartbox.on { border-color: var(--accent); }
+.smartbox svg { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.smartbox input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13.5px; }
+.smartbox input::-webkit-search-cancel-button { filter: grayscale(1); }
+.understood { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-bottom: -8px; }
+.uchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 7px; background: var(--accent-soft); color: var(--text); font-weight: 540; }
+.uchip.off { background: none; border: 1px dashed var(--border-strong); color: var(--faint); font-weight: 400; text-decoration: line-through; }
+.lack { margin: 4px 0 6px; }
+@media (max-width: 860px) { .smartbox { flex-basis: 100%; max-width: none; height: 38px; } }
 .select { position: relative; display: inline-flex; align-items: center; }
 .select select {
   appearance: none; -webkit-appearance: none; height: 34px; padding: 0 32px 0 12px; border-radius: 9px;

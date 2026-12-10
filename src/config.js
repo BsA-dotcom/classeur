@@ -4,11 +4,13 @@
 
 export const APP = {
   name: 'Classeur',
-  version: '1.7.0',
+  version: '1.9.0',
   // Identifiant de l'application enregistrée sur Azure (portal.azure.com > App registrations).
   // Laisser vide : l'app le demandera au premier lancement.
   clientId: 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8',
   authority: 'https://login.microsoftonline.com/consumers',
+  // Serveur de connexion longue durée (et connecteur ChatGPT).
+  authServer: 'https://classeur-chatgpt.connecteur-chatgpt.workers.dev',
   // Files.ReadWrite.AppFolder : Microsoft n'autorise l'app qu'à accéder à SON dossier
   // (OneDrive/Applications/<nom de l'app Azure>). Le reste du OneDrive lui est interdit.
   scopes: ['Files.ReadWrite.AppFolder', 'User.Read'],
