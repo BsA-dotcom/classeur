@@ -1,12 +1,13 @@
 // Connecteur « Classeur » pour ChatGPT (serveur MCP, Cloudflare Worker).
 //
-// - Sans état, sans base de données, sans secret : ChatGPT se connecte avec le compte Microsoft
+// - Sans état, sans base de données : ChatGPT se connecte avec le compte Microsoft
 //   de l'utilisateur (OAuth), et Microsoft ne donne accès qu'au dossier de l'app
 //   (Files.ReadWrite.AppFolder → OneDrive/Applications/Classeur). Le reste du OneDrive est inaccessible.
 // - Ce serveur relaie l'OAuth vers Microsoft (en retirant les paramètres que Microsoft refuse)
 //   puis traduit les outils MCP en appels Microsoft Graph avec le jeton reçu.
 
 import { SUBJECTS, CATEGORIES, SUBJECT_COLORS } from '../src/config.js';
+import { appAuth } from './app-auth.js';
 import { subjectList, catList, applyFolderChange, showSubject, showCat, setSubjectName, setCatName, hideSubject, hideCat } from '../src/layout.js';
 
 const CLIENT_ID = 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8'; // inscription Azure « Classeur » (la même que l'app)
@@ -15,7 +16,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
@@ -39,9 +40,14 @@ La suppression met à la corbeille OneDrive (récupérable 30 jours) : demande t
 
 // ---------------------------------------------------------------- HTTP
 export default {
-  async fetch(req) {
+  async fetch(req, env = {}) {
     const url = new URL(req.url);
     const origin = url.origin;
+    // Connexion longue durée de l'app (voir app-auth.js).
+    if (url.pathname.startsWith('/auth/')) {
+      try { return await appAuth(req, { ...env, CLIENT_ID }, url, MS); }
+      catch (e) { console.log('app-auth ' + (e?.message || e)); return new Response('Erreur du serveur de connexion', { status: 500 }); }
+    }
     if (req.method === 'OPTIONS') return cors(new Response(null, { status: 204 }));
     try {
       switch (url.pathname) {
