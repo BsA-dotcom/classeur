@@ -23,7 +23,7 @@ const S = {
   cacheKey: null, syncing: null, error: null, lastSync: null, renderedVersion: -1,
   filters: { year: LS.get('year.filter', ''), lycee: LS.get('lycee.filter', ''),
     concours: LS.get('concours.filter', ''), session: LS.get('session.filter', ''), theme: LS.get('theme.filter', '') },
-  search: { q: '', subject: '', category: '', part: '' },
+  search: { q: '' },
   scope: null, // recherche intelligente limitée au dossier affiché : { key, q }
   sort: LS.get('sort', 'name'),
   thumbs: new Map(), account: null, installEvt: null, upload: null, offline: null,
@@ -807,14 +807,10 @@ function viewRecent(tab = 'opened') {
 
 function viewSearch() {
   const q = S.search.q.trim();
-  const sf = S.search;
-  const active = q || sf.subject || sf.category || sf.part || S.filters.year || S.filters.lycee || S.filters.concours || S.filters.session || S.filters.theme;
+  const active = q || S.filters.year || S.filters.lycee || S.filters.concours || S.filters.session || S.filters.theme;
   let count = 0, body = '';
   if (active) {
-    const pool = vis(S.tree.files()).filter((f) => {
-      const c = info(f);
-      return (!sf.subject || c.subject === sf.subject) && (!sf.category || c.category === sf.category) && (!sf.part || c.part === sf.part);
-    });
+    const pool = vis(S.tree.files());
     if (q) ({ count, html: body } = smartResults(pool, q));
     else {
       const res = sortFiles(pool).slice(0, 300);
@@ -822,9 +818,6 @@ function viewSearch() {
       body = res.length ? `<div class="list">${res.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun résultat', 'Retire un filtre.', false);
     }
   }
-  const extra = selectBox('s:subject', 'Toutes les matières', S.cfg.subjects.map((s) => ({ v: s.id, l: s.name, dot: subjectColor(s), paper: s.color === 'paper' })), sf.subject)
-    + selectBox('s:category', 'Toutes les catégories', CATEGORIES.map((c) => ({ v: c.id, l: c.name })), sf.category)
-    + selectBox('s:part', 'Énoncés et corrigés', PARTS.map((p) => ({ v: p.id, l: p.name })), sf.part);
   if (!active) {
     const rs = searches();
     const ex = ['DL 3 maths', 'exos chimie sup', 'corrigés CCP proba depuis 2015', 'X 2019 maths sans corrigés', 'ouverts cette semaine', 'les plus anciens sujets Mines'];
@@ -836,7 +829,7 @@ function viewSearch() {
   return `
     <div class="page-head"><div><h1>Recherche</h1>
       <p class="muted">${active ? plural(count, 'résultat', 'résultats') : 'Cherche dans tout ton Classeur.'}</p></div></div>
-    ${filterBar(extra, 'all')}
+    ${filterBar('', 'all')}
     ${body}`;
 }
 
