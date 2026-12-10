@@ -300,6 +300,27 @@ svg { flex: none; }
 .uchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 7px; background: var(--accent-soft); color: var(--text); font-weight: 540; }
 .uchip.off { background: none; border: 1px dashed var(--border-strong); color: var(--faint); font-weight: 400; text-decoration: line-through; }
 .lack { margin: 4px 0 6px; }
+.uchip.neg { background: none; border: 1px solid var(--border-strong); }
+.uchip.link { border: 0; font: inherit; cursor: pointer; background: var(--surface-2); }
+.uchip.link:hover { background: var(--accent-soft); }
+.understood.sugg { margin-top: -6px; }
+.facets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.facet { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.facet:hover { border-color: var(--accent); }
+.facet em { font-style: normal; color: var(--faint); font-variant-numeric: tabular-nums; }
+.facet svg { width: 14px; height: 14px; color: var(--muted); }
+.row-title mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.sq-pop { position: fixed; z-index: 120; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.16);
+  padding: 6px; max-height: 60vh; overflow: auto; }
+.sq-h { font-size: 11.5px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px 4px; }
+.sq-pop button { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 10px; align-items: center; width: 100%; padding: 8px 10px;
+  border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.sq-pop button:hover { background: var(--hover); }
+.sq-pop button svg { width: 16px; height: 16px; color: var(--muted); }
+.sq-pop button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sq-pop button small { grid-column: 2; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top-fill { flex: 1; }
 @media (max-width: 860px) { .smartbox { flex-basis: 100%; max-width: none; height: 38px; } }
 .select { position: relative; display: inline-flex; align-items: center; }
 .select select {

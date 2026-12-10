@@ -10,7 +10,7 @@ import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
 import { subjectList, catList, applyFolderChange, movePathInfos, showSubject } from './layout.js';
 import { Offline, LIMITS, persist, persisted } from './offline.js';
-import { smartSearch } from './smart.js';
+import { smartSearch, suggest } from './smart.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LS = {
@@ -175,6 +175,7 @@ function noteOpened(id) {
   LS.set('opened', JSON.stringify(l.slice(0, OPENED_MAX)));
 }
 // Fichiers encore présents, dans l'ordre d'ouverture.
+const openedAt = (id) => openedList().find((x) => x.id === id)?.t || 0;
 const openedFiles = () => openedList().map((x) => ({ f: S.tree.get(x.id), t: x.t })).filter((x) => x.f && !x.f.folder && visible(x.f));
 
 const hrefFor = (segs) => '#/b/' + segs.map(encodeURIComponent).join('/');
@@ -331,7 +332,7 @@ function mountShell() {
     <div class="main">
       <header class="top">
         <button class="icon-btn back" id="back" aria-label="Retour">${I.left}</button>
-        <label class="searchbox">${I.search}<input id="q" type="search" placeholder="Rechercher un fichier…" autocomplete="off" enterkeyhint="search"></label>
+        <div class="top-fill"></div>
         <button class="icon-btn" id="sync-btn" title="Synchroniser" aria-label="Synchroniser">${I.sync}</button>
         <button class="btn primary add-btn" data-add>${I.plus}<span>Ajouter</span></button>
       </header>
@@ -346,18 +347,10 @@ function mountShell() {
       <a data-nav="settings" href="#/settings">${I.gear}<span>Réglages</span></a>
     </nav>`;
 
-  const q = $('#q');
-  q.addEventListener('input', () => {
-    S.search.q = q.value;
-    if (route().name !== 'search') location.hash = '#/search';
-    else renderView();
-  });
-  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') q.blur(); });
-  q.addEventListener('search', () => { if (!q.value && S.search.q) { S.search.q = ''; renderView(); } });
   $('#back').addEventListener('click', goUp);
   $('#sync-btn').addEventListener('click', () => sync(true));
   document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && !e.target.closest('input, textarea, select')) { e.preventDefault(); q.focus(); }
+    if (e.key === '/' && !e.target.closest('input, textarea, select') && $('#sq')) { e.preventDefault(); $('#sq').focus(); }
   });
   app.addEventListener('click', onClick);
   app.addEventListener('change', onChange);
@@ -408,7 +401,11 @@ function render() {
   } else S.viewHash = location.hash;
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === r.name));
   $('#back').classList.toggle('show', r.name !== 'home');
-  if (r.name !== 'search' && S.search.q) { S.search.q = ''; $('#q').value = ''; }
+  if (r.name !== 'search' && S.search.q) S.search.q = '';
+  // Arrivée sur la page Recherche : le champ est prêt à taper.
+  if (r.name === 'search' && S.lastRoute !== 'search' && !S.search.q && !matchMedia('(hover: none)').matches) S.focusSq = true;
+  S.lastRoute = r.name;
+  hidePop();
   if (S.scope && !(r.name === 'browse' && S.scope.key === r.segs.join('/'))) S.scope = null;
   renderSide(r);
   renderView(r);
@@ -477,7 +474,18 @@ function thumb(f, cls = '') {
   return `<div class="thumb ${cls} k-${kindOf(f.name)}" ${hasThumb(f.name) ? `data-thumb="${f.id}"` : ''}><span>${esc(kindLabel(f.name))}</span></div>`;
 }
 
-function fileRow(f, { place = false, badgePart = false, opened = 0 } = {}) {
+// Met en évidence, dans un nom, les mots de la recherche.
+function hlName(name, terms) {
+  if (!terms?.length) return esc(name);
+  return name.split(/([\p{L}\p{N}]+)/u).map((piece, i) => {
+    if (i % 2 === 0) return esc(piece);
+    const w = words(piece);
+    const hit = w && terms.some((t) => w === t || (t.length >= 2 && w.startsWith(t)) || (w.length >= 3 && t.startsWith(w) && t.length - w.length <= 6));
+    return hit ? `<mark>${esc(piece)}</mark>` : esc(piece);
+  }).join('');
+}
+
+function fileRow(f, { place = false, badgePart = false, opened = 0, hl = null } = {}) {
   const m = fmeta(f);
   const c = info(f);
   const bits = [
@@ -487,7 +495,7 @@ function fileRow(f, { place = false, badgePart = false, opened = 0 } = {}) {
   const badge = badgePart && c.part ? `<span class="tag ${c.part}">${c.part === 'corriges' ? 'Corrigé' : 'Énoncé'}</span>` : '';
   return `<div class="row file" data-open="${f.id}">
     ${thumb(f)}
-    <div class="row-main"><div class="row-title">${badge}<span>${esc(f.name)}</span></div><div class="row-meta">${S.offline?.has(f) ? `<span class="offmark" title="Disponible hors ligne">${I.check}</span>` : ''}${bits}</div></div>
+    <div class="row-main"><div class="row-title">${badge}<span>${hlName(f.name, hl)}</span></div><div class="row-meta">${S.offline?.has(f) ? `<span class="offmark" title="Disponible hors ligne">${I.check}</span>` : ''}${bits}</div></div>
     <div class="row-actions">
       <button class="icon-btn hide-sm" data-act="download" data-id="${f.id}" title="Télécharger">${I.download}</button>
       <button class="icon-btn" data-act="menu" data-id="${f.id}" title="Plus d'actions" aria-label="Plus d'actions">${I.more}</button>
@@ -599,21 +607,39 @@ function smartResults(files, q) {
   const idx = annalesIndex();
   const r = smartSearch(files, q, {
     info, meta: (f) => fmeta(f), path: (f) => S.tree.path(f.id),
+    opened: new Map(openedList().map((x) => [x.id, x.t])),
     subjects: S2,
     catNames: (cid) => S2.map((s) => catList(st, s.id).find((c) => c.id === cid)?.name).filter(Boolean),
     years: S.cfg.years, lycees: S.cfg.lycees,
     concours: idx.concours.map((o) => o.v), themes: idx.theme.map((o) => o.v),
   });
-  if (r.empty) return { count: 0, html: '' };
-  const chip = (g) => `<span class="uchip${g.known ? '' : ' off'}" title="${esc(g.known ? `Tu as écrit « ${g.text} »` : `Rien ne correspond à « ${g.text} » : ignoré`)}">${g.subj ? `<i class="dot" ${tint(g.subj)}></i>` : ''}${esc(g.label)}</span>`;
-  const chips = r.groups.map(chip).join('') + (r.flags.recent ? '<span class="uchip">Plus récents d’abord</span>' : '');
-  let html = `<div class="understood"><span>Compris :</span>${chips}</div>`;
-  if (r.results.length) html += `<div class="list">${r.results.map((f) => fileRow(f, { place: true })).join('')}</div>`;
+  const sugg = suggest(q, { subjects: S2, years: S.cfg.years, lycees: S.cfg.lycees, concours: idx.concours.map((o) => o.v), themes: idx.theme.map((o) => o.v) });
+  const suggHtml = sugg.length ? `<div class="understood sugg"><span>Compléter :</span>${sugg.map((x) => `<button type="button" class="uchip link" data-sqset="${esc(x.q)}" title="${esc(x.kind)}">${esc(x.label)}</button>`).join('')}</div>` : '';
+  if (r.empty) return { count: 0, html: suggHtml };
+  const row = (f) => fileRow(f, { place: true, hl: r.terms, opened: r.flags.opened ? openedAt(f.id) : 0 });
+  const chip = (g) => `<span class="uchip${g.known ? '' : ' off'}${g.neg ? ' neg' : ''}" title="${esc(g.known ? `Tu as écrit « ${g.text} »` : `Rien ne correspond à « ${g.text} » : ignoré`)}">${g.subj ? `<i class="dot" ${tint(g.subj)}></i>` : ''}${esc(g.label)}</span>`;
+  const chips = r.groups.map(chip).join('')
+    + (r.flags.opened ? '<span class="uchip">Fichiers ouverts</span>' : '')
+    + (r.flags.recent ? '<span class="uchip">Plus récents d’abord</span>' : r.flags.old ? '<span class="uchip">Plus anciens d’abord</span>' : '');
+  let html = `<div class="understood"><span>Compris :</span>${chips}</div>${suggHtml}`;
+  // Affiner : matières et catégories présentes dans les résultats (un toucher les ajoute à la recherche).
+  if (r.results.length > 6) {
+    const cnt = (key) => { const m = new Map(); for (const f of r.results) { const k = key(f); if (k) m.set(k, (m.get(k) || 0) + 1); } return [...m].sort((a, b) => b[1] - a[1]); };
+    const bySubj = cnt((f) => info(f).subject), byCat = cnt((f) => info(f).category), byPart = cnt((f) => info(f).part);
+    const add = (label) => `${q.trim()} ${label}`;
+    const facets = [
+      ...(bySubj.length > 1 ? bySubj.slice(0, 5).map(([id, n]) => { const s = subj(id); return `<button type="button" class="facet" data-sqset="${esc(add(s.short))}"><i class="dot" ${tint(s)}></i>${esc(s.short)} <em>${n}</em></button>`; }) : []),
+      ...(byCat.length > 1 ? byCat.slice(0, 5).map(([id, n]) => `<button type="button" class="facet" data-sqset="${esc(add(cat(id).name))}">${esc(cat(id).name)} <em>${n}</em></button>`) : []),
+      ...(byPart.length > 1 ? byPart.map(([id, n]) => `<button type="button" class="facet" data-sqset="${esc(add(part(id).name))}">${esc(part(id).name)} <em>${n}</em></button>`) : []),
+    ];
+    if (facets.length) html += `<div class="facets"><span>Affiner :</span>${facets.join('')}</div>`;
+  }
+  if (r.results.length) html += `<div class="list">${r.results.map(row).join('')}</div>`;
   if (r.partial.length) {
     const by = new Map();
     for (const p of r.partial) { const k = p.lack.join(' · '); (by.get(k) || by.set(k, []).get(k)).push(p.f); }
     html += `<section><h2 class="sec">${r.results.length ? 'Résultats proches' : 'Rien ne correspond à tout. Les plus proches'}</h2>
-      ${[...by].map(([k, fs]) => `<p class="muted small lack">Sans « ${esc(k)} »</p><div class="list">${fs.map((f) => fileRow(f, { place: true })).join('')}</div>`).join('')}</section>`;
+      ${[...by].map(([k, fs]) => `<p class="muted small lack">Sans « ${esc(k)} »</p><div class="list">${fs.map(row).join('')}</div>`).join('')}</section>`;
   }
   if (!r.results.length && !r.partial.length) html += empty('Aucun résultat', 'Essaie d’autres mots, ou retire un filtre.', false);
   return { count: r.results.length, html };
@@ -799,9 +825,17 @@ function viewSearch() {
   const extra = selectBox('s:subject', 'Toutes les matières', S.cfg.subjects.map((s) => ({ v: s.id, l: s.name, dot: subjectColor(s), paper: s.color === 'paper' })), sf.subject)
     + selectBox('s:category', 'Toutes les catégories', CATEGORIES.map((c) => ({ v: c.id, l: c.name })), sf.category)
     + selectBox('s:part', 'Énoncés et corrigés', PARTS.map((p) => ({ v: p.id, l: p.name })), sf.part);
+  if (!active) {
+    const rs = searches();
+    const ex = ['DL 3 maths', 'exos chimie sup', 'corrigés CCP proba depuis 2015', 'X 2019 maths sans corrigés', 'ouverts cette semaine', 'les plus anciens sujets Mines'];
+    body = `${rs.length ? `<section><div class="sec-row"><h2 class="sec">Recherches récentes</h2><button class="more-link linkish" data-set="clear-searches">Effacer</button></div>
+      <div class="facets">${rs.map((x) => `<button type="button" class="facet" data-sqset="${esc(x)}">${I.search}${esc(x)}</button>`).join('')}</div></section>` : ''}
+      <section><h2 class="sec">Écris comme tu parles</h2><div class="facets">${ex.map((x) => `<button type="button" class="facet" data-sqset="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <p class="muted small">Abréviations (DL, DS, TD, CCP, X…), « sup » ou « 1re année », concours, années, thèmes, numéros, « sans corrigés », « hier », « ouverts »… Les fautes de frappe sont comprises.</p></section>`;
+  }
   return `
     <div class="page-head"><div><h1>Recherche</h1>
-      <p class="muted">${active ? plural(count, 'résultat', 'résultats') : 'Écris ce que tu cherches comme tu le dirais, ou choisis des filtres.'}</p></div></div>
+      <p class="muted">${active ? plural(count, 'résultat', 'résultats') : 'Cherche dans tout ton Classeur.'}</p></div></div>
     ${filterBar(extra, 'all')}
     ${body}`;
 }
@@ -907,15 +941,66 @@ document.addEventListener('input', (e) => {
   if (e.target.id !== 'sq') return;
   const v = e.target.value;
   const r = route();
-  if (r.name === 'search') { S.search.q = v; $('#q').value = v; smartRefresh(); }
-  else if (r.name === 'browse' && r.segs.length) { S.scope = { key: r.segs.join('/'), q: v }; smartRefresh(); }
-  else if (v.trim()) { S.search.q = v; $('#q').value = v; S.focusSq = true; location.hash = '#/search'; }
+  setSq(v, e.target);
 });
+function setSq(v, input = $('#sq')) {
+  const r = route();
+  if (input && input.value !== v) input.value = v;
+  if (v.trim()) hidePop(); else showPop(input);
+  if (r.name === 'search') { S.search.q = v; smartRefresh(); }
+  else if (r.name === 'browse' && r.segs.length) { S.scope = { key: r.segs.join('/'), q: v }; smartRefresh(); }
+  else if (v.trim()) { S.search.q = v; S.focusSq = true; location.hash = '#/search'; }
+}
 document.addEventListener('keydown', (e) => {
   if (e.target.id !== 'sq') return;
-  if (e.key === 'Enter') e.target.blur();
-  if (e.key === 'Escape' && e.target.value) { e.target.value = ''; e.target.dispatchEvent(new Event('input', { bubbles: true })); }
+  if (e.key === 'Enter') { saveSearch(e.target.value); e.target.blur(); }
+  if (e.key === 'Escape') { if (e.target.value) setSq(''); else { hidePop(); e.target.blur(); } }
 });
+document.addEventListener('focusin', (e) => { if (e.target.id === 'sq' && !e.target.value.trim()) showPop(e.target); });
+document.addEventListener('focusout', (e) => {
+  if (e.target.id !== 'sq') return;
+  saveSearch(e.target.value);
+  setTimeout(() => { if (document.activeElement?.id !== 'sq') hidePop(); }, 150);
+});
+
+// Recherches récentes (sur cet appareil).
+const searches = () => { try { return JSON.parse(LS.get('searches', '[]')) || []; } catch { return []; } };
+function saveSearch(q) {
+  q = (q || '').trim();
+  if (q.length < 2) return;
+  const l = [q, ...searches().filter((x) => words(x) !== words(q))].slice(0, 12);
+  LS.set('searches', JSON.stringify(l));
+}
+
+// Petite fenêtre sous le champ vide : recherches récentes et derniers fichiers ouverts.
+function showPop(input) {
+  if (!input) return;
+  const rs = searches().slice(0, 6);
+  const op = openedFiles().slice(0, 5);
+  if (!rs.length && !op.length) return hidePop();
+  let el = $('#sq-pop');
+  if (!el) { el = document.createElement('div'); el.id = 'sq-pop'; el.className = 'sq-pop'; document.body.appendChild(el); }
+  el.innerHTML = (rs.length ? `<div class="sq-h">Recherches récentes</div>${rs.map((q) => `<button type="button" data-sq="${esc(q)}">${I.search}<span>${esc(q)}</span></button>`).join('')}` : '')
+    + (op.length ? `<div class="sq-h">Ouverts récemment</div>${op.map((x) => `<button type="button" data-sqopen="${esc(x.f.id)}">${I.clock}<span>${esc(x.f.name)}</span><small>${esc(placeLabel(x.f))}</small></button>`).join('')}` : '');
+  const r = input.closest('.smartbox').getBoundingClientRect();
+  el.style.left = r.left + 'px';
+  el.style.top = (r.bottom + 6) + 'px';
+  el.style.width = Math.max(r.width, Math.min(360, innerWidth - 16 - r.left)) + 'px';
+}
+function hidePop() { $('#sq-pop')?.remove(); }
+document.addEventListener('mousedown', (e) => { if (e.target.closest('#sq-pop')) e.preventDefault(); });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('#sq-pop [data-sq], #sq-pop [data-sqopen], [data-sqset]');
+  if (!b) return;
+  e.preventDefault();
+  hidePop();
+  if (b.dataset.sqopen) { const f = S.tree.get(b.dataset.sqopen); if (f) openFile(f); return; }
+  const v = b.dataset.sq ?? b.dataset.sqset;
+  setSq(v);
+  const sq = $('#sq');
+  if (sq && b.dataset.sqset != null && !matchMedia('(hover: none)').matches) { sq.focus(); sq.setSelectionRange(v.length, v.length); }
+});
+window.addEventListener('resize', hidePop);
 
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('[data-form]');
@@ -958,10 +1043,12 @@ async function onSetting(el) {
       await S.offline.clear();
       await kvClear();
       LS.set('opened', null);
+      LS.set('searches', null);
       return S.auth.logout();
     }
     if (k === 'clear') { await S.offline.clear(); await kvClear(); return location.reload(); }
     if (k === 'clear-opened') { LS.set('opened', null); return renderView(); }
+    if (k === 'clear-searches') { LS.set('searches', null); return renderView(); }
     if (k === 'off-limit') { await S.offline.setLimit(+el.dataset.v); return render(); }
     if (k === 'off-unpin') { await S.offline.unpin(el.dataset.id); return render(); }
     if (k === 'off-clear') {

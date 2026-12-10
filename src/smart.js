@@ -63,7 +63,7 @@ function dist(a, b, max) {
   }
   return p[b.length];
 }
-const typoMax = (w) => (w.length >= 8 ? 2 : w.length >= 4 ? 1 : 0);
+const typoMax = (w) => (w.length >= 9 ? 2 : w.length >= 4 ? 1 : 0);
 
 // ----------------------------------------------------------------------
 // Vocabulaire
@@ -158,6 +158,20 @@ const RECENT = new Set(['recent', 'recents', 'recente', 'recentes', 'dernier', '
 const AFTER = ['depuis', 'apres', 'a partir de', 'plus recent que', 'post'];
 const BEFORE = ['avant', 'jusqu a', 'jusque', 'anterieur a'];
 
+// « sans corrigés », « maths sauf annales », « pas de DS » : critère à exclure.
+const NEG = new Set(['sans', 'sauf', 'hors', 'pas', 'except', 'excepte', 'exclure', 'exclu', 'non']);
+// Fichiers ouverts (historique de l'appareil) / ajoutés, et quand.
+const OPENED = new Set(['ouvert', 'ouverts', 'ouverte', 'ouvertes', 'consulte', 'consultes', 'consultee', 'consultees', 'lu', 'lus', 'vu', 'vus', 'regarde', 'regardes', 'historique']);
+const ADDED = new Set(['ajoute', 'ajoutes', 'ajoutee', 'ajoutees', 'importe', 'importes', 'recu', 'recus', 'nouveaute', 'nouveautes']);
+const OLD = new Set(['ancien', 'anciens', 'ancienne', 'anciennes', 'vieux', 'vieille', 'vieilles', 'premiers']);
+const DAY = 864e5;
+const WHEN = [
+  ['avant hier', 2, 'avant-hier'], ['aujourd hui', 0, 'aujourd’hui'], ['ce matin', 0, 'aujourd’hui'], ['ce soir', 0, 'aujourd’hui'],
+  ['hier', 1, 'depuis hier'], ['la semaine derniere', 14, 'ces 2 dernières semaines'], ['semaine derniere', 14, 'ces 2 dernières semaines'],
+  ['cette semaine', 7, 'cette semaine'], ['ces derniers jours', 7, 'ces derniers jours'], ['le mois dernier', 62, 'ces 2 derniers mois'],
+  ['mois dernier', 62, 'ces 2 derniers mois'], ['ce mois ci', 31, 'ce mois-ci'], ['ce mois', 31, 'ce mois-ci'], ['cette annee', 365, 'cette année'],
+].map(([p, d, label]) => ({ p: p.split(' '), d, label }));
+
 const key = (phrase) => split(phrase).map(stem).join(' ');
 
 // ----------------------------------------------------------------------
@@ -210,7 +224,9 @@ function tokScore(qs, t, num) {
   if (t === qs) return 3;
   if (num) return 0;
   if (qs.length >= 3 && t.length > qs.length && t.startsWith(qs)) return 2.2;
-  if (qs.length >= 4 && t.length >= 4) {
+  // Nom abrégé (« Méca », « Thermo ») et mot complet tapé (« mécanique »).
+  if (t.length >= 4 && qs.length > t.length && qs.startsWith(t) && !/^\d/.test(t)) return 1.7;
+  if (qs.length >= 4 && t.length >= 4 && qs[0] === t[0]) {
     const mx = typoMax(qs);
     if (mx && dist(qs, t, mx) <= mx) return mx === 1 ? 1.3 : 1.1;
   }
@@ -281,7 +297,9 @@ function buildLexicon(ctx) {
     const k = key(phrase);
     if (!k) return;
     const l = lex.get(k) || [];
-    if (!l.some((x) => x.type === it.type && x.id === it.id)) l.push(it);
+    const j = l.findIndex((x) => x.type === it.type && x.id === it.id);
+    if (j < 0) l.push(it);
+    else if (l[j].weak && !it.weak) l[j] = it; // un surnom explicite l'emporte sur un mot tiré d'un nom
     lex.set(k, l);
   };
 
@@ -358,7 +376,8 @@ function parse(query, ctx) {
   const raw = split(query);
   const st = raw.map(stem);
   const groups = [];
-  const flags = { recent: false };
+  const flags = { recent: false, old: false, opened: false };
+  let neg = false;
   const now = new Date().getFullYear();
   const isYear = (w) => /^\d{4}$/.test(w) && +w >= 1950 && +w <= now + 1;
   const phraseAt = (i, list) => {
@@ -373,12 +392,32 @@ function parse(query, ctx) {
     const t = g.alts[0]?.type;
     const same = ['subject', 'cat', 'part', 'year', 'concours', 'kind', 'lycee'].includes(t) && g.alts.every((a) => a.type === t || a.type === 'word')
       && groups.find((x) => x.alts[0]?.type === t && x.alts.every((a) => a.type === t || a.type === 'word'));
-    if (same) { same.alts.push(...g.alts.filter((a) => a.type !== 'word')); same.text += ' ' + g.text; return; }
+    if (neg) { g.neg = true; neg = false; groups.push(g); return; }
+    if (same && !same.neg) { same.alts.push(...g.alts.filter((a) => a.type !== 'word')); same.text += ' ' + g.text; return; }
     groups.push(g);
   };
 
   for (let i = 0; i < raw.length;) {
     const w = raw[i];
+
+    // Négation : le critère suivant est à exclure.
+    if (NEG.has(w) && i + 1 < raw.length) {
+      neg = true; i++;
+      while (i < raw.length - 1 && ['de', 'd', 'les', 'le', 'la', 'l', 'des', 'du', 'mes'].includes(raw[i])) i++;
+      continue;
+    }
+    // Quand : « aujourd'hui », « hier », « cette semaine »…
+    const wh = WHEN.find((x) => x.p.every((p, k) => raw[i + k] === p));
+    if (wh) {
+      const since = new Date(); since.setHours(0, 0, 0, 0);
+      pushGroup({ text: wh.p.join(' '), alts: [{ type: 'when', since: since.getTime() - wh.d * DAY, label: wh.label }] });
+      i += wh.p.length;
+      continue;
+    }
+    if (OPENED.has(w)) { flags.opened = true; i++; continue; }
+    if (ADDED.has(w)) { flags.added = true; i++; continue; }
+    if (OLD.has(w)) { flags.old = true; i++; continue; }
+    if (w === 'plus' && (OLD.has(raw[i + 1]) || RECENT.has(raw[i + 1]))) { i++; continue; }
 
     // Sessions : « depuis 2015 », « avant 2000 », « 2010 2015 », « entre 2010 et 2015 », « 2019 ».
     let n = phraseAt(i, AFTER);
@@ -416,6 +455,7 @@ function parse(query, ctx) {
       const mx = typoMax(st[i]);
       let bestK = null, bestD = mx + 1;
       for (const k of singles) {
+        if (k[0] !== st[i][0]) continue;
         const d = dist(st[i], k, mx);
         if (d < bestD) { bestD = d; bestK = k; }
       }
@@ -446,7 +486,7 @@ function parse(query, ctx) {
       continue;
     }
 
-    if (STOP.has(w) || w.length < 2) { i++; continue; }
+    if (STOP.has(w) || w.length < 2) { i++; neg = neg && i < raw.length; continue; }
     pushGroup({ text: w, alts: [{ type: 'word', q: w, qs: st[i] }] });
     i++;
   }
@@ -512,6 +552,10 @@ function altScore0(a, f, ft, ctx) {
       return 0;
     }
     case 'kind': return ft.kind === a.id ? 3 : 0;
+    case 'when': {
+      const t = ctx.flags?.opened ? ctx.opened?.get(f.id) : Date.parse(f.ctime || '');
+      return t && t >= a.since ? 3 : 0;
+    }
     case 'num': {
       let best = 0;
       for (const fd of ft.fields) if (fd.t.includes(a.n)) best = Math.max(best, 3 * fd.w);
@@ -533,37 +577,56 @@ function altScore0(a, f, ft, ctx) {
 // ctx : { info(f), meta(f), path(f), subjects, catNames(cid), years, lycees, concours, themes }
 export function smartSearch(files, query, ctx, limit = 300) {
   const { groups, flags } = parse(query, ctx);
+  ctx = { ...ctx, flags };
   if (memos.size > 200) memos.clear();
-  if (!groups.length) return { groups: [], results: [], partial: [], missing: [], flags, empty: !flags.recent };
+  const terms = [...new Set(groups.filter((g) => !g.neg).flatMap((g) => split(g.text)).filter((w) => w.length >= 2 && !STOP.has(w)).map(stem))];
+  if (flags.opened) files = files.filter((f) => ctx.opened?.has(f.id));
+  // Date pour trier : ouverture, sinon session (annales), sinon ajout.
+  const dateOf = (f) => {
+    if (flags.opened) return ctx.opened.get(f.id) || 0;
+    const ft = fileTokens(f, ctx);
+    return ft.session && (flags.old || !flags.recent) ? Date.UTC(ft.session, 6) : Date.parse(f.ctime || '') || 0;
+  };
+  const dated = flags.recent || flags.old || flags.opened;
+  const dir = flags.old ? -1 : 1;
+  const desc0 = (rows) => rows.sort((a, b) => dir * (dateOf(b.f) - dateOf(a.f)));
+  const pos = groups.filter((g) => !g.neg);
+  if (!pos.length) {
+    if (!dated) return { groups: describe(groups, groups.map(() => true)), results: [], partial: [], missing: [], flags, terms, empty: !groups.length };
+    // Rien que « ouverts », « les plus récents »… : tous les fichiers dans cet ordre.
+    let rows = files.map((f) => ({ f }));
+    rows = rows.filter((r) => !groups.some((g) => g.neg && g.alts.some((a) => altScore(a, r.f, fileTokens(r.f, ctx), ctx) >= 2)));
+    return { groups: describe(groups, groups.map(() => true)), results: desc0(rows).slice(0, limit).map((r) => r.f), partial: [], missing: [], flags, terms };
+  }
 
   const rows = [];
   const hits = groups.map(() => 0);
   for (const f of files) {
     const ft = fileTokens(f, ctx);
-    let count = 0, score = 0;
+    let count = 0, score = 0, out = false;
     const got = [];
     for (let g = 0; g < groups.length; g++) {
       let s = 0;
       for (const a of groups[g].alts) { const v = altScore(a, f, ft, ctx); if (v > s) s = v; if (s >= 3) break; }
-      got.push(s);
+      got.push(groups[g].neg ? 0 : s);
+      if (groups[g].neg) { if (s >= 2) { out = true; hits[g]++; } continue; }
       if (s > 0) { count++; score += s; hits[g]++; }
     }
-    if (count) rows.push({ f, count, score, got });
+    if (count && !out) rows.push({ f, count, score, got });
   }
 
   // Un critère que rien ne remplit est ignoré (et signalé).
   const known = groups.map((_, g) => hits[g] > 0);
-  const need = known.filter(Boolean).length;
+  const need = groups.filter((g, i) => known[i] && !g.neg).length;
   const missing = groups.filter((_, g) => !known[g]).map((g) => g.text);
   if (!need) return { groups: describe(groups, known), results: [], partial: [], missing, flags };
 
   // Poids : un critère « fort » (matière, catégorie, concours…) compte double par rapport à un numéro,
   // une année, une session ou un mot libre ; c'est lui qu'on garde en priorité dans les résultats proches.
-  const weight = groups.map((g, i) => (!known[i] ? 0 : ['num', 'year', 'session', 'kind'].includes(g.alts[0].type) ? 1 : 2));
+  const weight = groups.map((g, i) => (!known[i] || g.neg ? 0 : ['num', 'year', 'session', 'kind'].includes(g.alts[0].type) ? 1 : 2));
   const total = weight.reduce((a, b) => a + b, 0);
   for (const r of rows) r.w = r.got.reduce((a, s, i) => a + (s > 0 ? weight[i] : 0), 0);
-  const byDate = (a, b) => (b.f.ctime || '').localeCompare(a.f.ctime || '');
-  const cmp = (a, b) => b.w - a.w || (flags.recent ? byDate(a, b) : b.score - a.score || COLL.compare(a.f.name, b.f.name));
+  const cmp = (a, b) => b.w - a.w || (dated ? dir * (dateOf(b.f) - dateOf(a.f)) : b.score - a.score || COLL.compare(a.f.name, b.f.name));
   rows.sort(cmp);
   const full = rows.filter((r) => r.w === total);
   let partial = [];
@@ -575,13 +638,14 @@ export function smartSearch(files, query, ctx, limit = 300) {
     if (best > 0 && best >= min) partial = rows.filter((r) => r.w === best).slice(0, 60);
   }
   const desc = describe(groups, known);
-  const lack = (r) => groups.map((g, i) => (known[i] && !r.got[i] ? desc[i].label.replace(/^« (.*) »$/, '$1') : null)).filter(Boolean);
+  const lack = (r) => groups.map((g, i) => (known[i] && !g.neg && !r.got[i] ? desc[i].label.replace(/^« (.*) »$/, '$1') : null)).filter(Boolean);
   return {
     groups: desc,
     results: full.slice(0, limit).map((r) => r.f),
     partial: partial.map((r) => ({ f: r.f, lack: lack(r) })),
     missing,
     flags,
+    terms,
   };
 }
 
@@ -593,12 +657,44 @@ function describe(groups, known) {
     if (typed.length && typed.every((a) => a.weak) && g.alts.some((a) => a.type === 'word')) typed = [];
     const labels = [...new Set(typed.map((a) => a.label))];
     const subj = typed.find((a) => a.type === 'subject')?.subj;
+    const label = labels.length ? labels.slice(0, 2).join(' ou ') + (labels.length > 2 ? '…' : '') : '« ' + g.text + ' »';
     return {
       text: g.text,
-      label: labels.length ? labels.slice(0, 2).join(' ou ') + (labels.length > 2 ? '…' : '') : '« ' + g.text + ' »',
+      label: (g.neg ? 'Sans ' : '') + label,
+      neg: !!g.neg,
       subj,
       fuzzy: !!g.fuzzy,
       known: known[i],
     };
   });
+}
+
+// ----------------------------------------------------------------------
+// Suggestions pour compléter le dernier mot tapé (« séri » → Séries entières…)
+// ----------------------------------------------------------------------
+export function suggest(query, ctx, max = 6) {
+  if (!query || /\s$/.test(query)) return [];
+  const m = query.match(/^(.*?)(\S+)$/);
+  const w = words(m[2]);
+  if (w.length < 2 || /^\d+$/.test(w)) return [];
+  const before = m[1];
+  const seen = new Set();
+  const out = [];
+  const add = (label, kind) => {
+    const lw = words(label);
+    if (seen.has(lw) || lw === w) return;
+    const parts = lw.split(' ');
+    const rank = lw.startsWith(w) ? 0 : parts.some((p) => p.startsWith(w)) ? 1 : -1;
+    if (rank < 0) return;
+    seen.add(lw);
+    out.push({ label, kind, rank, q: before + label + ' ' });
+  };
+  for (const s of ctx.subjects) add(s.name, 'Matière');
+  for (const c of CATEGORIES) add(c.long, 'Catégorie');
+  for (const y of ctx.years) add(y, 'Année');
+  for (const c of ctx.concours) add(c, 'Concours');
+  for (const t of ctx.themes) add(t.replace(/\s*\[.*?\]/, ''), 'Thème');
+  for (const l of ctx.lycees) add(l, 'Lycée');
+  add('Corrigés', 'Partie'); add('Énoncés', 'Partie');
+  return out.sort((a, b) => a.rank - b.rank || a.label.length - b.label.length).slice(0, max);
 }
