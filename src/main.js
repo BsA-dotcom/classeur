@@ -383,8 +383,7 @@ function route() {
   const h = location.hash.replace(/^#\/?/, '');
   const [head, ...rest] = h.split('/');
   if (head === 'b') return { name: 'browse', segs: rest.filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } }) };
-  if (head === 'recent') return { name: 'recent', tab: rest[0] === 'ajouts' ? 'added' : 'opened' };
-  if (['search', 'settings'].includes(head)) return { name: head };
+  if (['recent', 'search', 'settings'].includes(head)) return { name: head };
   if (head === 'f' && rest[0]) { try { return { name: 'file', id: decodeURIComponent(rest[0]) }; } catch {} }
   return { name: 'home' };
 }
@@ -422,7 +421,7 @@ function renderView(r = route(), keepBox = false) {
   io?.disconnect();
   S.thumbQueue = [];
   const html = r.name === 'browse' ? viewBrowse(r.segs)
-    : r.name === 'recent' ? viewRecent(r.tab)
+    : r.name === 'recent' ? viewRecent()
     : r.name === 'search' ? viewSearch()
     : r.name === 'settings' ? viewSettings()
     : viewHome();
@@ -562,7 +561,7 @@ async function pickFilter(btn) {
 function smartBox(segs) {
   const q = segs === 'all' ? S.search.q : Array.isArray(segs) && S.scope?.key === segs.join('/') ? S.scope.q : '';
   const where = Array.isArray(segs) && segs.length ? `dans ${segs[segs.length - 1]}` : 'partout';
-  return `<label class="smartbox${q ? ' on' : ''}" title="Écris comme tu parles : « DL 3 maths », « exos chimie sup », « corrigés CCP proba depuis 2015 »…">
+  return `<label class="smartbox${q ? ' on' : ''}">
     ${I.spark}<input id="sq" type="search" value="${esc(q)}" placeholder="Recherche intelligente ${esc(where)}…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>`;
 }
 const scopeQ = (segs) => (S.scope?.key === segs.join('/') ? S.scope.q.trim() : '');
@@ -670,11 +669,11 @@ function viewHome() {
     <div class="page-head"><div><h1>Mes fichiers</h1>
       <p class="muted">${plural(files.length, 'fichier', 'fichiers')} · ${fmtSize(total)}</p></div>
       <button class="btn small ghost" data-act="newfolder">${I.folderPlus}<span>Nouveau dossier</span></button></div>
-    ${opened.length ? `<section><div class="sec-row"><h2 class="sec">Ouverts récemment</h2><a class="more-link" href="#/recent">Tout voir</a></div>
+    ${opened.length ? `<section><div class="sec-row"><h2 class="sec">Ouverts récemment</h2></div>
       <div class="strip">${opened.map(recentCard).join('')}</div></section>` : ''}
     ${filterBar()}
     ${files.length || others.length ? '' : empty('Aucun fichier pour l’instant', 'Ajoute tes cours, TD, DL… Ils seront rangés automatiquement dans ton OneDrive.')}
-    ${recents.length ? `<section><div class="sec-row"><h2 class="sec">Ajouts récents</h2><a class="more-link" href="#/recent/ajouts">Tout voir</a></div>
+    ${recents.length ? `<section><div class="sec-row"><h2 class="sec">Ajouts récents</h2><a class="more-link" href="#/recent">Tout voir</a></div>
       <div class="strip">${recents.map(recentCard).join('')}</div></section>` : ''}
     <section><h2 class="sec">Matières et dossiers</h2><div class="subj-grid">${cards}</div></section>
     ${others.length || loose.length ? `<section><h2 class="sec">Autres dossiers</h2><div class="list">
@@ -784,25 +783,12 @@ function viewBrowse(segs) {
     ${body}`;
 }
 
-function viewRecent(tab = 'opened') {
-  const tabs = `<div class="tabs">
-    <a class="${tab === 'opened' ? 'on' : ''}" href="#/recent">Ouverts</a>
-    <a class="${tab === 'added' ? 'on' : ''}" href="#/recent/ajouts">Ajoutés</a></div>`;
-  let body;
-  if (tab === 'opened') {
-    const list = openedFiles();
-    body = list.length
-      ? `<div class="list">${list.map((x) => fileRow(x.f, { place: true, opened: x.t })).join('')}</div>${list.length ? '<div class="btns"><button class="btn small ghost" data-set="clear-opened">Effacer l’historique</button></div>' : ''}`
-      : empty('Aucun fichier ouvert', 'Les fichiers que tu ouvres sur cet appareil apparaîtront ici.', false);
-  } else {
-    const files = vis(S.tree.files()).sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 150);
-    body = files.length ? `<div class="list">${files.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun fichier', 'Les fichiers que tu ajoutes apparaîtront ici.');
-  }
+function viewRecent() {
+  const files = vis(S.tree.files()).sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 150);
   return `
-    <div class="page-head"><div><h1>Récents</h1><p class="muted">${tab === 'opened' ? 'Les derniers fichiers ouverts sur cet appareil' : 'Les derniers fichiers ajoutés'}</p></div></div>
-    ${tabs}
+    <div class="page-head"><div><h1>Récents</h1><p class="muted">Les derniers fichiers ajoutés</p></div></div>
     ${filterBar()}
-    ${body}`;
+    ${files.length ? `<div class="list">${files.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun fichier', 'Les fichiers que tu ajoutes apparaîtront ici.')}`;
 }
 
 function viewSearch() {
@@ -820,11 +806,8 @@ function viewSearch() {
   }
   if (!active) {
     const rs = searches();
-    const ex = ['DL 3 maths', 'exos chimie sup', 'corrigés CCP proba depuis 2015', 'X 2019 maths sans corrigés', 'ouverts cette semaine', 'les plus anciens sujets Mines'];
     body = `${rs.length ? `<section><div class="sec-row"><h2 class="sec">Recherches récentes</h2><button class="more-link linkish" data-set="clear-searches">Effacer</button></div>
-      <div class="facets">${rs.map((x) => `<button type="button" class="facet" data-sqset="${esc(x)}">${I.search}${esc(x)}</button>`).join('')}</div></section>` : ''}
-      <section><h2 class="sec">Écris comme tu parles</h2><div class="facets">${ex.map((x) => `<button type="button" class="facet" data-sqset="${esc(x)}">${esc(x)}</button>`).join('')}</div>
-      <p class="muted small">Abréviations (DL, DS, TD, CCP, X…), « sup » ou « 1re année », concours, années, thèmes, numéros, « sans corrigés », « hier », « ouverts »… Les fautes de frappe sont comprises.</p></section>`;
+      <div class="facets">${rs.map((x) => `<button type="button" class="facet" data-sqset="${esc(x)}">${I.search}${esc(x)}</button>`).join('')}</div></section>` : ''}`;
   }
   return `
     <div class="page-head"><div><h1>Recherche</h1>
@@ -1040,7 +1023,6 @@ async function onSetting(el) {
       return S.auth.logout();
     }
     if (k === 'clear') { await S.offline.clear(); await kvClear(); return location.reload(); }
-    if (k === 'clear-opened') { LS.set('opened', null); return renderView(); }
     if (k === 'clear-searches') { LS.set('searches', null); return renderView(); }
     if (k === 'off-limit') { await S.offline.setLimit(+el.dataset.v); return render(); }
     if (k === 'off-unpin') { await S.offline.unpin(el.dataset.id); return render(); }
