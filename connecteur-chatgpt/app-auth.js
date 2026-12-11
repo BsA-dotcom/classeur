@@ -10,6 +10,7 @@
 
 const ALLOWED = [
   'https://bsa-dotcom.github.io/classeur/',
+  'https://mizan.connecteur-chatgpt.workers.dev/', // Mizan (même compte, données séparées)
   'http://127.0.0.1:5173/',
   'http://localhost:5173/',
 ];
