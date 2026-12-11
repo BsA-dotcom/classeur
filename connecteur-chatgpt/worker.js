@@ -16,7 +16,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
@@ -31,7 +31,7 @@ Modèle de départ (à suivre sauf si l'utilisateur a changé la structure ou de
 - Annales de concours : <Matière>/Annales/<Concours>/<Session> - <Épreuve> - <Titre>/ avec « Énoncé.pdf » et « Corrigé - <Auteur>.pdf » côte à côte ; renseigne concours, session et thèmes avec « infos_fichier » (filtres de l'app).
 - Chapitres : « Ch. NN Titre » (deux chiffres). Noms de fichiers courts, numéro en premier : « DL4 - Continuité uniforme.pdf ».
 - Pas de caractères " * : < > ? / \\ | # % dans les noms. Chemins de moins de 250 caractères.
-- Ne touche jamais au dossier .classeur ni aux fichiers AGENTS.md et CLAUDE.md.
+- Ne touche jamais aux dossiers .classeur et .mizan ni aux fichiers AGENTS.md et CLAUDE.md.
 
 Chemins : toujours relatifs au dossier Classeur, séparés par « / » (ex. « Mathématiques/DL/Énoncés »). Chaîne vide = racine.
 Avant de réorganiser, regarde l'arborescence. Pour un rangement important, propose le plan à l'utilisateur avant d'agir.
@@ -250,7 +250,7 @@ class Graph {
 
 const split = (p) => String(p || '').replace(/\\/g, '/').split('/').map((s) => s.trim()).filter((s) => s && s !== '.');
 const join = (...a) => a.flatMap(split).join('/');
-const PROTECTED = (p) => { const s = split(p); return s[0] === '.classeur' || (s.length === 1 && /^(AGENTS|CLAUDE)\.md$/i.test(s[0])); };
+const PROTECTED = (p) => { const s = split(p); return s[0] === '.classeur' || s[0] === '.mizan' || (s.length === 1 && /^(AGENTS|CLAUDE)\.md$/i.test(s[0])); };
 const BAD = /["*:<>?\\|#%]/;
 function checkName(n) {
   if (!n || BAD.test(n) || n.startsWith('.') || n.length > 200) throw new Error(`Nom invalide : « ${n} » (caractères interdits : " * : < > ? \\ | # %)`);
