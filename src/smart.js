@@ -21,13 +21,28 @@ const STOP = new Set(('le la les l de du des d un une en et ou au aux a pour sur
   + 'ses son sa nos vos leur leurs ce cet cette ces tout tous toute toutes fichier fichiers document documents truc trucs '
   + 'chose choses je j veux voudrais cherche chercher recherche trouve trouver montre montrer affiche afficher donne donner '
   + 'moi me m qui que quoi quel quelle quels quelles il y ai as est sont the of and stp svp please ya avoir faire fait '
-  + 'genre style type concernant niveau').split(' '));
+  + 'genre style type concernant niveau '
+  // Mots de conversation : on peut écrire une phrase entière (« tu peux me trouver le DL de chimie stp »).
+  + 'tu te t es etre suis sommes etes on nous vous ils elles lui leur ca cela ceci celui celle ceux celles ci la ici '
+  + 'peux peut pourrais pourrait pourriez veut voulais aimerais aimer besoin faut falloir dois doit devrait devrais devoirs_ '
+  + 'comprendre comprend compris lire lis lit lisant voir vois ouvrir ouvre aider aide merci bonjour salut coucou hey ok okay '
+  + 'bon bien tres trop peu plus moins aussi encore deja juste seulement vraiment toujours rien quelque quelques chaque '
+  + 'comme alors donc car mais si quand ou vers chez entre_ train entrain meme memes autre_ tel telle tels telles ameliore '
+  + 'ameliorer message messages ecris ecrire ecrit_ dit dire dis sais savoir pense crois mettre mets met prendre prends '
+  + 'stp svp please pls svpl oui voila voici est-ce estce comment pourquoi celuici celleci recherches entrain').split(' ').filter((w) => !w.endsWith('_')));
 
 const SEQ_SKIP = new Set(['enonce', 'enonces', 'corrige', 'corriges', 'correction', 'sujet']);
 // Mots sans intérêt dans les sigles (« Devoir de mathématiques » → DM, pas DDM).
 const ACRO_SKIP = new Set('le la les l de du des d un une en et ou au aux a sur par pour dans'.split(' '));
 
 // « dl3 » → « dl 3 », « 1ère » → « 1 ere ».
+// Clavier inversé (AZERTY tapé en QWERTY ou l'inverse) : a↔q, z↔w, « , » ou « ; » à la place de « m ».
+const SWAP = { q: 'a', a: 'q', w: 'z', z: 'w' };
+const swapKeys = (w) => w.replace(/[qawz]/g, (c) => SWAP[c]);
+// Touches doublées (« co,,e » → « comme » → « come ») et squelette sans voyelles (« chommimie » ≈ « chimie »).
+const dedup = (w) => w.replace(/(.)\1+/g, '$1');
+const skeleton = (w) => dedup(w.replace(/[aeiouy]/g, ''));
+
 const split = (s) => words(s).replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2').split(' ').filter(Boolean);
 
 // Racine grossière : pluriels, féminins, « -aux ». Appliquée des deux côtés, elle suffit.
@@ -171,6 +186,10 @@ const WHEN = [
   ['cette semaine', 7, 'cette semaine'], ['ces derniers jours', 7, 'ces derniers jours'], ['le mois dernier', 62, 'ces 2 derniers mois'],
   ['mois dernier', 62, 'ces 2 derniers mois'], ['ce mois ci', 31, 'ce mois-ci'], ['ce mois', 31, 'ce mois-ci'], ['cette annee', 365, 'cette année'],
 ].map(([p, d, label]) => ({ p: p.split(' '), d, label }));
+
+const STOP_LONG = [...STOP].filter((w) => w.length >= 5);
+const SPECIAL = new Set([...NEG, ...OPENED, ...ADDED, ...OLD, ...RECENT, ...Object.keys(ORDINAL), ...Object.keys(ROMAN),
+  ...WHEN.flatMap((x) => x.p), 'depuis', 'apres', 'avant', 'jusqu', 'jusque', 'entre', 'partir', 'er', 'ere', 're', 'e', 'eme', 'nd', 'nde']);
 
 const key = (phrase) => split(phrase).map(stem).join(' ');
 
@@ -371,12 +390,44 @@ function buildLexicon(ctx) {
 // ----------------------------------------------------------------------
 // Phrase → critères
 // ----------------------------------------------------------------------
+// Remet d'aplomb une phrase tapée avec le mauvais clavier ou avec des touches en trop.
+// Un mot n'est changé que s'il est inconnu tel quel et connu une fois corrigé.
+function fixQuery(query, lex, singles, vocab) {
+  let changed = false;
+  // « , » ou « ; » collé devant une lettre : c'est un « m » (« co,prendre », « ,essqge »).
+  let q = query.replace(/(?<=\p{L})[,;]+(?=\p{L})|(?<=^|\s)[,;]+(?=\p{L})/gu, (m) => { changed = true; return 'm'.repeat(m.length); });
+  // Guillemets devenus « 2 » : « 2dl de chimie2 ».
+  if (changed) q = q.replace(/(^|\s)2(\S[^2]*?\S)2(?=\s|$)/g, '$1$2');
+  const known = (w) => STOP.has(w) || SPECIAL.has(w) || /^\d+$/.test(w) || lex.has(stem(w)) || vocab.has(stem(w));
+  const stopTypo = (w) => (w.length >= 5 ? STOP_LONG.find((x) => x[0] === w[0] && dist(w, x, 1) <= 1) : null);
+  const out = split(q).map((w) => {
+    if (STOP.has(w) || w.length < 2) return w;
+    const cands = [swapKeys(w), dedup(w), dedup(swapKeys(w))];
+    // D'abord les petits mots de liaison (« aue » → « que », « dess » → « des », « recherce » → « recherche »).
+    for (const c of cands) if (STOP.has(c)) { changed = true; return c; }
+    if (known(w)) return w;
+    for (const c of [w, swapKeys(w)]) { const x = stopTypo(c); if (x) { changed = true; return x; } }
+    for (const c of cands) if (c !== w && known(c)) { changed = true; return c; }
+    if (w.length >= 4) {
+      for (const v of [w, swapKeys(w)]) {
+        const sk = skeleton(v);
+        if (sk.length < 3) continue;
+        const k = singles.find((x) => x[0] === v[0] && skeleton(x) === sk && Math.abs(x.length - dedup(v).length) <= 3);
+        if (k) { changed = true; return k; }
+      }
+    }
+    return w;
+  });
+  return { raw: out, changed };
+}
+
 function parse(query, ctx) {
   const { lex, singles, multi } = lexicon(ctx);
-  const raw = split(query);
+  const fx = fixQuery(query, lex, singles, ctx.vocab || new Set());
+  const raw = fx.raw;
   const st = raw.map(stem);
   const groups = [];
-  const flags = { recent: false, old: false, opened: false };
+  const flags = { recent: false, old: false, opened: false, keyboard: fx.changed, fixed: fx.changed ? raw.filter((w) => !STOP.has(w)).join(' ') : '' };
   let neg = false;
   const now = new Date().getFullYear();
   const isYear = (w) => /^\d{4}$/.test(w) && +w >= 1950 && +w <= now + 1;
@@ -575,8 +626,19 @@ function altScore0(a, f, ft, ctx) {
 // Recherche
 // ----------------------------------------------------------------------
 // ctx : { info(f), meta(f), path(f), subjects, catNames(cid), years, lycees, concours, themes }
+// Mots présents dans les fichiers (pour savoir si un mot tapé existe tel quel).
+let vocabCache = { k: null, v: null };
+function vocabOf(files, ctx) {
+  const k = files.length + ':' + (files[0]?.id || '') + ':' + (files[files.length - 1]?.id || '');
+  if (vocabCache.k === k) return vocabCache.v;
+  const v = new Set();
+  for (const f of files) for (const fd of fileTokens(f, ctx).fields) for (const t of fd.t) v.add(t);
+  vocabCache = { k, v };
+  return v;
+}
+
 export function smartSearch(files, query, ctx, limit = 300) {
-  const { groups, flags } = parse(query, ctx);
+  const { groups, flags } = parse(query, { ...ctx, vocab: vocabOf(ctx.allFiles || files, ctx) });
   ctx = { ...ctx, flags };
   if (memos.size > 200) memos.clear();
   const terms = [...new Set(groups.filter((g) => !g.neg).flatMap((g) => split(g.text)).filter((w) => w.length >= 2 && !STOP.has(w)).map(stem))];

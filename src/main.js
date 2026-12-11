@@ -629,6 +629,7 @@ function smartResults(files, q) {
   const row = (f) => fileRow(f, { place: true, hl: r.terms, opened: r.flags.opened ? openedAt(f.id) : 0 });
   const chip = (g) => `<span class="uchip${g.known ? '' : ' off'}${g.neg ? ' neg' : ''}" title="${esc(g.known ? `Tu as écrit « ${g.text} »` : `Rien ne correspond à « ${g.text} » : ignoré`)}">${g.subj ? `<i class="dot" ${tint(g.subj)}></i>` : ''}${esc(g.label)}</span>`;
   const chips = r.groups.map(chip).join('')
+    + (r.flags.keyboard ? '<span class="uchip kb" title="Fautes de clavier corrigées (AZERTY / QWERTY, touches doublées)">Clavier corrigé</span>' : '')
     + (r.flags.opened ? '<span class="uchip">Fichiers ouverts</span>' : '')
     + (r.flags.recent ? '<span class="uchip">Plus récents d’abord</span>' : r.flags.old ? '<span class="uchip">Plus anciens d’abord</span>' : '');
   let html = `<div class="understood"><span>Compris :</span>${chips}</div>${suggHtml}`;
