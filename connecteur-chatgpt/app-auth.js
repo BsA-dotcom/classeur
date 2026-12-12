@@ -99,7 +99,13 @@ export async function appAuth(req, env, url, ms) {
   if (url.pathname === '/auth/callback') {
     const st = await open(env, url.searchParams.get('state'));
     if (!st || !allowedReturn(st.ret) || Date.now() - st.t > STATE_TTL) return new Response('Connexion expirée : recommence depuis l’app.', { status: 400 });
-    const back = (frag) => Response.redirect(st.ret.split('#')[0] + '#/' + frag, 302);
+    const back = (frag) => {
+      const dest = st.ret.split('#')[0] + '#/' + frag;
+      // Appli Android : WebView ne sert pas une redirection HTTP vers l'adresse interne de l'appli ; une navigation par la page, si.
+      if (!dest.startsWith('https://app.mizan.prepa/')) return Response.redirect(dest, 302);
+      return new Response(`<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Mizan</title><script>location.replace(${JSON.stringify(dest).replace(/</g, '\\u003c')})</script>`,
+        { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+    };
     const err = url.searchParams.get('error');
     if (err) return back('connexion-erreur/' + encodeURIComponent(url.searchParams.get('error_description')?.split('\n')[0] || err));
     const { ok, data } = await msToken(env, ms, { grant_type: 'authorization_code', code: url.searchParams.get('code') || '', redirect_uri: callback, code_verifier: st.verifier });
