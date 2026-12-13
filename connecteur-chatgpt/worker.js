@@ -16,7 +16,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.4.2';
+const VERSION = '1.4.3';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
@@ -244,7 +244,9 @@ class Graph {
       items.push(...d.value);
       next = d['@odata.nextLink'];
     }
-    return items.filter((x) => !x.deleted);
+    // le flux delta répète le dossier de départ en tête de chaque page et peut renvoyer un élément plusieurs fois : un seul exemplaire par id (le plus récent)
+    const parId = new Map(); for (const x of items) parId.set(x.id, x);
+    return [...parId.values()].filter((x) => !x.deleted);
   }
 }
 
@@ -266,16 +268,17 @@ const fmt = (b) => (b < 1024 ? b + ' o' : b < 1048576 ? (b / 1024).toFixed(0) + 
 function withPaths(items) {
   const byId = new Map(items.map((x) => [x.id, x]));
   const root = items.find((x) => x.root) || items.find((x) => !byId.has(x.parentReference?.id));
+  const estRacine = (x) => x === root || x.root || x.id === root?.id;
   const cache = new Map();
   const pathOf = (x) => {
-    if (!x || x === root || x.root) return '';
+    if (!x || estRacine(x)) return '';
     if (cache.has(x.id)) return cache.get(x.id);
     const parent = byId.get(x.parentReference?.id);
-    const p = parent && parent !== root && !parent.root ? pathOf(parent) + '/' + x.name : x.name;
+    const p = parent && !estRacine(parent) ? pathOf(parent) + '/' + x.name : x.name;
     cache.set(x.id, p);
     return p;
   };
-  return items.filter((x) => x !== root && !x.root).map((x) => ({ ...x, path: pathOf(x) }));
+  return items.filter((x) => !estRacine(x)).map((x) => ({ ...x, path: pathOf(x) }));
 }
 
 async function readMeta(g) {
