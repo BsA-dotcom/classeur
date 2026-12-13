@@ -416,6 +416,9 @@ function route() {
   if (head === 'b') return { name: 'browse', segs: rest.filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } }) };
   if (['recent', 'search', 'settings'].includes(head)) return { name: head };
   if (head === 'f' && rest[0]) { try { return { name: 'file', id: decodeURIComponent(rest[0]) }; } catch {} }
+  // #/p/<chemin>[?page=N] : ouvrir un dossier ou un fichier par son chemin (liens venus de Mizan), à la page voulue
+  if (head === 'p') { const [ch, q] = rest.join('/').split('?'); const page = Number(new URLSearchParams(q || '').get('page')) || 0;
+    return { name: 'path', page, segs: ch.split('/').filter(Boolean).map((x) => { try { return decodeURIComponent(x); } catch { return x; } }) }; }
   return { name: 'home' };
 }
 
@@ -424,6 +427,21 @@ function render() {
   S.renderedVersion = S.tree.version;
   S.cfg = buildCfg();
   let r = route();
+  if (r.name === 'path') {
+    if (!S.tree.items.size || S.syncing) { if (!S.tree.items.size) return; } // pas encore chargé : réessayé après la synchro
+    const cle = (a) => a.map(norm).join('/'), voulu = cle(r.segs);
+    let it = null; for (const [id, x] of S.tree.items) if (cle(S.tree.path(id)) === voulu) { it = { ...x, id }; break; }
+    if (it && !it.folder) {
+      if (r.page > 0) { try { const t = JSON.parse(localStorage.getItem('classeur.pages')) || {}; t[it.id] = { p: r.page, t: Date.now() }; localStorage.setItem('classeur.pages', JSON.stringify(t)); } catch {} }
+      return remplacer('#/f/' + encodeURIComponent(it.id));
+    }
+    // dossier (ou fichier introuvable : son dossier existant le plus proche)
+    let segs = it ? r.segs : r.segs.slice(0, -1);
+    const existe = (sg) => !sg.length || [...S.tree.items.keys()].some((id) => S.tree.items.get(id).folder && cle(S.tree.path(id)) === cle(sg));
+    while (segs.length && !existe(segs)) segs = segs.slice(0, -1);
+    if (!it) toast('Introuvable dans Classeur : ' + r.segs.join('/') + ' — dossier le plus proche ouvert.');
+    return remplacer(hrefFor(segs));
+  }
   if (r.name === 'file') {
     openViewerFor(r.id);
     if ($('#view').childElementCount) return; // la page sous la visionneuse ne bouge pas
