@@ -1,6 +1,6 @@
 // Service worker : fonctionnement hors ligne + réception des fichiers partagés (Android).
 // Changer VERSION à chaque mise en ligne d'une nouvelle version.
-const VERSION = 'classeur-1.14.0';
+const VERSION = 'classeur-1.15.0';
 const SHELL = [
   './', 'index.html', 'redirect.html', 'manifest.webmanifest', 'css/app.css',
   'src/main.js', 'src/config.js', 'src/util.js', 'src/store.js', 'src/meta.js', 'src/auth.js',
@@ -35,7 +35,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION && k !== 'share-inbox' && k !== 'classeur-files') await caches.delete(k);
+    for (const k of await caches.keys()) if (k.startsWith('classeur-') && k !== VERSION && k !== 'classeur-files') await caches.delete(k); // jamais les caches de Mizan (même adresse dans l'appli)
     await self.clients.claim();
   })());
 });

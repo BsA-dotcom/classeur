@@ -35,6 +35,12 @@ export async function createAuth() {
     history.replaceState(null, '', location.pathname + location.search + after);
   }
 
+  // Dans Mizan : même serveur de connexion, même application Microsoft, même dossier OneDrive.
+  // La session de Mizan sert aussi à Classeur (copiée une fois ; chacune se renouvelle ensuite de son côté).
+  const integre = (() => { try { return window.top !== window && !!window.parent.mizanEspaceClasseur; } catch { return false; } })();
+  if (integre && !localStorage.getItem(SESSION) && localStorage.getItem('mizan.session')) {
+    try { localStorage.setItem(SESSION, localStorage.getItem('mizan.session')); localStorage.setItem(ACCOUNT, localStorage.getItem('mizan.account')); } catch {}
+  }
   let account = null;
   try { account = localStorage.getItem(SESSION) && JSON.parse(localStorage.getItem(ACCOUNT)); } catch {}
   let tok = null;      // { v, exp }
@@ -50,6 +56,8 @@ export async function createAuth() {
     error,
     account: () => account,
     login() {
+      // La page Microsoft refuse de s'afficher dans un cadre : Mizan s'en charge (connexion partagée).
+      if (integre) { clear(); window.parent.mizanConnexionClasseur?.(); return; }
       sessionStorage.setItem(AFTER, location.hash.startsWith('#/connexion') ? '' : location.hash);
       const p = new URLSearchParams({ return: base });
       if (account?.username) p.set('login_hint', account.username);

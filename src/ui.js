@@ -57,7 +57,7 @@ export function openSheet(html, { onClose, wide } = {}) {
   requestAnimationFrame(() => wrap.classList.add('in'));
   const sheet = wrap.querySelector('.sheet');
   current = { wrap, onClose };
-  if (!history.state?.sheet) history.pushState({ sheet: true }, '');
+  if (!history.state?.sheet && !document.documentElement.classList.contains('integre')) history.pushState({ sheet: true }, ''); // dans Mizan : Retour passe par classeurRetour
   wrap.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeSheet(); });
   return sheet;
 }

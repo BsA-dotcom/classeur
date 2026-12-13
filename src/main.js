@@ -183,7 +183,37 @@ const hrefFor = (segs) => '#/b/' + segs.map(encodeURIComponent).join('/');
 // ======================================================================
 // Démarrage
 // ======================================================================
+// Dans Mizan (même adresse, cadre) : Mizan gère le geste Retour, la connexion et l'apparence.
+export const INTEGRE = (() => { try { return window.top !== window && !!window.parent.mizanEspaceClasseur; } catch { return false; } })();
+// Pile des pages parcourues dans ce cadre : le geste Retour remonte d'abord ici, puis rend la main à Mizan.
+const pile = (() => { try { return JSON.parse(sessionStorage.getItem('classeur.pile')) || []; } catch { return []; } })();
+window.addEventListener('hashchange', () => {
+  const h = location.hash || '#/';
+  if (pile.length > 1 && pile[pile.length - 2] === h) pile.pop(); else if (pile[pile.length - 1] !== h) pile.push(h);
+  try { sessionStorage.setItem('classeur.pile', JSON.stringify(pile.slice(-60))); } catch {}
+});
+/** Appelé par Mizan au geste Retour : true si Classeur l'a traité (fenêtre fermée, visionneuse, dossier parent). */
+// Adresse complète : appelé depuis Mizan, un « #/… » seul serait lu par rapport à l'adresse de Mizan.
+const remplacer = (h) => location.replace(new URL(h, location.href).href);
+window.classeurRetour = () => {
+  // fenêtre ou menu ouvert : on le ferme comme son bouton (aucune entrée d'historique dans Mizan)
+  const fermer = document.querySelector('.sheet-wrap [data-close], .popover [data-close]');
+  if (fermer) { fermer.click(); return true; }
+  if (document.querySelector('.sheet-wrap, .popover, .picker')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; }
+  if (pile.length > 1) { remplacer(pile[pile.length - 2]); return true; }
+  const h = location.hash || '#/';
+  if (h !== '#/' && h !== '#') { remplacer('#/'); return true; }
+  return false;
+};
+// Dans Mizan, Classeur ne crée aucune entrée dans l'historique commun : ses déplacements remplacent la page courante,
+// et le geste Retour suit la pile ci-dessus (sinon Retour défairait le passage d'un espace à l'autre).
+export const aller = (h) => (INTEGRE ? remplacer(h) : (location.hash = h));
+if (INTEGRE) window.addEventListener('click', (e) => {
+  const a = !e.defaultPrevented && e.button === 0 && e.target.closest?.('a[href^="#"]');
+  if (a && !a.target) { e.preventDefault(); remplacer(a.getAttribute('href')); }
+});
 async function boot() {
+  if (INTEGRE) { document.documentElement.classList.add('integre'); if (!pile.length) pile.push(location.hash || '#/'); }
   applyTheme();
   registerSW();
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvt = e; });
@@ -222,6 +252,7 @@ async function start(drive, key, shared) {
   mountShell();
   render();
   window.addEventListener('hashchange', () => {
+    try { localStorage.setItem('classeur.dernier', location.hash); } catch {}
     if (route().name === 'file') return render();
     const wasViewing = viewerOpen();
     closeViewer();
@@ -358,8 +389,8 @@ function mountShell() {
 
 function goUp() {
   const r = route();
-  if (r.name === 'browse' && r.segs.length > 1) location.hash = hrefFor(r.segs.slice(0, -1));
-  else location.hash = '#/';
+  if (r.name === 'browse' && r.segs.length > 1) aller(hrefFor(r.segs.slice(0, -1)));
+  else aller('#/');
 }
 
 function setSyncUI(busy) {
@@ -937,7 +968,7 @@ function setSq(v, input = $('#sq')) {
   if (v.trim()) hidePop(); else showPop(input);
   if (r.name === 'search') { S.search.q = v; smartRefresh(); }
   else if (r.name === 'browse' && r.segs.length) { S.scope = { key: r.segs.join('/'), q: v }; smartRefresh(); }
-  else if (v.trim()) { S.search.q = v; S.focusSq = true; location.hash = '#/search'; }
+  else if (v.trim()) { S.search.q = v; S.focusSq = true; aller('#/search'); }
 }
 document.addEventListener('keydown', (e) => {
   if (e.target.id !== 'sq') return;
@@ -1073,7 +1104,7 @@ async function onSetting(el) {
 // ======================================================================
 // Les fichiers s'ouvrent dans l'app (visionneuse intégrée), pas dans OneDrive.
 function openFile(f) {
-  location.hash = '#/f/' + encodeURIComponent(f.id);
+  aller('#/f/' + encodeURIComponent(f.id));
 }
 
 // Bouton 🕒 de la visionneuse : passer directement à un autre fichier ouvert récemment.
@@ -1099,8 +1130,8 @@ function openViewerFor(id) {
 }
 
 function leaveViewer() {
-  if (S.viewHash !== undefined) history.back();
-  else location.hash = '#/';
+  if (S.viewHash !== undefined) { if (INTEGRE) remplacer(S.viewHash || '#/'); else history.back(); }
+  else aller('#/');
 }
 
 async function download(f) {
@@ -1263,7 +1294,7 @@ function catMenu(s, c) {
 function followPath(from, to) {
   const r = route();
   if (r.name !== 'browse' || r.segs.length < from.length || !sameSegs(r.segs.slice(0, from.length), from)) return;
-  location.hash = to ? hrefFor([...to, ...r.segs.slice(from.length)]) : hrefFor(from.slice(0, -1));
+  aller(to ? hrefFor([...to, ...r.segs.slice(from.length)]) : hrefFor(from.slice(0, -1)));
 }
 
 // Renomme un dossier (matière, catégorie ou dossier quelconque). Pour une matière ou catégorie
@@ -1605,7 +1636,7 @@ async function sendUpload(up, renderFiles, renderFoot) {
   const failed = up.files.filter((f) => f.status === 'error').length;
   if (!failed) {
     closeSheet();
-    toast(`${plural(ids.length, 'fichier ajouté', 'fichiers ajoutés')}`, { action: 'Voir', onAction: () => { location.hash = hrefFor(dir); } });
+    toast(`${plural(ids.length, 'fichier ajouté', 'fichiers ajoutés')}`, { action: 'Voir', onAction: () => { aller(hrefFor(dir)); } });
   } else {
     renderFoot();
     toast(`${plural(failed, 'fichier n’a pas pu être envoyé', 'fichiers n’ont pas pu être envoyés')}. Réessaie.`, { error: true });

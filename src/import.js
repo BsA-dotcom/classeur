@@ -272,7 +272,7 @@ export async function openImport(sourcePromise, ctx = {}) {
     const msg = `${plural(st.done, 'fichier importé', 'fichiers importés')}` + (st.skipped ? ` (${st.skipped} déjà présents)` : '');
     if (!st.failed) {
       if (s.isConnected) closeSheet();
-      toast(msg, { action: 'Voir', onAction: () => { location.hash = D.hrefFor(todo[0].dest.slice(0, 1)); } });
+      toast(msg, { action: 'Voir', onAction: () => { const h = D.hrefFor(todo[0].dest.slice(0, 1)); if (document.documentElement.classList.contains('integre')) location.replace(new URL(h, location.href).href); else location.hash = h; } });
     } else toast(`${msg}. ${plural(st.failed, 'échec', 'échecs')} : réessaie.`, { error: true });
   }
 

@@ -269,6 +269,13 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   }, { root: body, rootMargin: '800px 0px' });
   pages.forEach((d) => io.observe(d));
   cleanup.push(() => io.disconnect());
+  // Reprendre à la page laissée (gardée par fichier, même après fermeture de l'app ou hors connexion)
+  const fid = cur?.f.id, PAGES = 'classeur.pages';
+  const lirePages = () => { try { return JSON.parse(localStorage.getItem(PAGES)) || {}; } catch { return {}; } };
+  const reprise = fid ? Number(lirePages()[fid]?.p) || 1 : 1;
+  const retenir = (n) => { if (!fid) return; const t = lirePages(); if (n > 1) t[fid] = { p: n, t: Date.now() }; else delete t[fid];
+    const cles = Object.keys(t).sort((x, y) => t[y].t - t[x].t); for (const k of cles.slice(300)) delete t[k]; // 300 fichiers au plus
+    try { localStorage.setItem(PAGES, JSON.stringify(t)); } catch {} };
 
   const onScroll = () => {
     const top = body.scrollTop + body.clientHeight / 3;
@@ -278,9 +285,10 @@ async function renderPdf(blob, body, el, alive, cleanup) {
     pageno.textContent = `${n} / ${doc.numPages}`;
     pageno.classList.add('show');
     clearTimeout(onScroll.t);
-    onScroll.t = setTimeout(() => pageno.classList.remove('show'), 1200);
+    onScroll.t = setTimeout(() => { pageno.classList.remove('show'); retenir(current); }, 1200);
   };
   body.addEventListener('scroll', onScroll, { passive: true });
+  cleanup.push(() => retenir(current));
 
   const setZoom = (z) => {
     const ratio = body.scrollTop / Math.max(1, body.scrollHeight);
@@ -315,5 +323,6 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   cleanup.push(() => ro.disconnect());
 
   layout();
+  if (reprise > 1) { const d = pages[reprise - 1]; if (d) { body.scrollTop = d.offsetTop - 8; requestAnimationFrame(() => { body.scrollTop = d.offsetTop - 8; }); } }
   onScroll();
 }
