@@ -63,6 +63,7 @@ export function showViewer(f, ctx) {
         <button class="icon-btn" data-v="in" aria-label="Zoomer">${I.plus}</button>
       </div>
       ${ctx.onRecent ? `<button class="icon-btn" data-v="recent" title="Ouverts récemment" aria-label="Ouverts récemment">${I.clock}</button>` : ''}
+      ${ctx.onPrint ? `<button class="icon-btn" data-v="print" title="Imprimer" aria-label="Imprimer">${I.print}</button>` : ''}
       <button class="icon-btn" data-v="download" title="Télécharger" aria-label="Télécharger">${I.download}</button>
       <button class="icon-btn" data-v="menu" title="Plus d'actions" aria-label="Plus d'actions">${I.more}</button>
     </header>
@@ -79,6 +80,7 @@ export function showViewer(f, ctx) {
     const v = b.dataset.v;
     if (v === 'close') ctx.onClose();
     if (v === 'download') ctx.onDownload(f);
+    if (v === 'print') ctx.onPrint(f);
     if (v === 'menu') ctx.onMenu(f);
     if (v === 'recent') ctx.onRecent(b);
   });

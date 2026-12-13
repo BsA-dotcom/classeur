@@ -1144,7 +1144,7 @@ function openViewerFor(id) {
   }
   if (viewerFileId() === id) return;
   noteOpened(id);
-  showViewer(f, { drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onClose: leaveViewer, onRecent: (btn) => recentPicker(f, btn) });
+  showViewer(f, { drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onPrint: imprimable(f) ? imprimer : null, onClose: leaveViewer, onRecent: (btn) => recentPicker(f, btn) });
 }
 
 function leaveViewer() {
@@ -1152,13 +1152,37 @@ function leaveViewer() {
   else aller('#/');
 }
 
+// Le fichier lui-même (copie hors ligne d'abord) : un lien vers OneDrive ne se télécharge pas depuis un cadre ni dans l'appli Android.
+async function octets(f, format = null) {
+  const b = (await S.offline?.get(f, format).catch(() => null)) || (await S.drive.blob(f.id, format));
+  if (!b) throw new Error('Fichier de démonstration : pas de contenu.');
+  return b;
+}
 async function download(f) {
   try {
-    const url = await S.drive.downloadUrl(f.id);
-    if (!url) return toast('Fichier de démonstration : pas de contenu.');
-    const a = document.createElement('a');
-    a.href = url; a.download = f.name; a.rel = 'noopener';
-    document.body.appendChild(a); a.click(); a.remove();
+    toast('Préparation…');
+    const blob = await octets(f);
+    const natif = await window.parent?.mizanFichier?.({ action: 'enregistrer', nom: f.name, blob });
+    if (natif != null) return natif && toast(natif);
+    const u = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60e3);
+  } catch (e) { toast(e.message, { error: true }); }
+}
+// Impression : PDF et images tels quels ; documents Office convertis en PDF par OneDrive.
+const IMPRIMABLE = /\.(pdf|jpe?g|png|gif|webp|bmp)$/i, CONVERTIBLE = /\.(docx?|pptx?|xlsx?|odt|odp|ods|rtf)$/i;
+export const imprimable = (f) => IMPRIMABLE.test(f.name) || CONVERTIBLE.test(f.name);
+async function imprimer(f) {
+  try {
+    toast('Préparation de l’impression…');
+    const blob = await octets(f, CONVERTIBLE.test(f.name) ? 'pdf' : null);
+    const natif = await window.parent?.mizanFichier?.({ action: 'imprimer', nom: f.name, blob });
+    if (natif != null) return natif && toast(natif, { error: true });
+    const u = URL.createObjectURL(blob), fr = document.createElement('iframe');
+    fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    fr.onload = () => { setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch { open(u); } }, 300); };
+    fr.src = u; document.body.appendChild(fr);
+    setTimeout(() => { fr.remove(); URL.revokeObjectURL(u); }, 10 * 60e3);
   } catch (e) { toast(e.message, { error: true }); }
 }
 
@@ -1171,6 +1195,7 @@ function fileMenu(f) {
       ${viewerFileId() === f.id ? '' : `<button data-m="open">${I.eye}<span>Ouvrir</span></button>`}
       ${f.webUrl && !S.demo ? `<button data-m="onedrive">${I.open}<span>Ouvrir dans OneDrive</span></button>` : ''}
       <button data-m="download">${I.download}<span>Télécharger</span></button>
+      ${imprimable(f) ? `<button data-m="print">${I.print}<span>Imprimer</span></button>` : ''}
       ${offlineBtn(f.id)}
       <button data-m="link">${I.link}<span>Copier le lien OneDrive</span></button>
       <button data-m="edit">${I.edit}<span>Renommer, classer, infos</span></button>
@@ -1184,6 +1209,7 @@ function fileMenu(f) {
     if (m === 'open') { closeSheet(); setTimeout(() => openFile(f), 50); }
     if (m === 'onedrive') { closeSheet(); window.open(f.webUrl, '_blank', 'noopener'); }
     if (m === 'download') { closeSheet(); download(f); }
+    if (m === 'print') { closeSheet(); imprimer(f); }
     if (m === 'link') {
       closeSheet();
       if (!f.webUrl) return toast('Pas de lien en mode démo.');
