@@ -1393,26 +1393,61 @@ function allFolders() {
 }
 
 // Déplace un fichier ou un dossier dans n'importe quel dossier (ou à la racine).
-async function moveItem(it) {
+/**
+ * D02 · Déplacer : source et destination toujours visibles, navigation par dossiers en grandes lignes (ou recherche),
+ * nom déjà pris → nom libre proposé, « Annuler » remet le fichier à sa place. Même fichier (même id) : la page de
+ * lecture retenue et les métadonnées suivent ; Mizan est prévenu pour mettre à jour ses liens.
+ */
+function naviguerDossier({ titre, depuis, exclure }) {
+  return new Promise((resolve) => {
+    let cur = depuis.slice(0, -1), q = '', fini = false;
+    const tous = allFolders().map(({ p }) => p).filter((p) => !(exclure && p.length >= exclure.length && sameSegs(p.slice(0, exclure.length), exclure)));
+    const sheet = openSheet(`<div class="sheet-head"><h3>${esc(titre)}</h3><button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+      <p class="muted small dep-src">Depuis : ${esc([APP.rootFolder, ...depuis.slice(0, -1)].join(' › '))}</p>
+      <input type="search" class="dep-q" placeholder="Chercher un dossier" aria-label="Chercher un dossier">
+      <div class="dep-fil"></div><div class="dep-liste"></div>
+      <div class="dep-bas"><button class="btn primary dep-ici">Déplacer ici</button></div>`, { onClose: () => { if (!fini) resolve(null); } });
+    const dessiner = () => {
+      sheet.querySelector('.dep-fil').innerHTML = [APP.rootFolder, ...cur].map((n, i) => `<button class="link" data-va="${i - 1}">${esc(n)}</button>`).join(' › ');
+      const l = q ? tous.filter((p) => p[p.length - 1].toLowerCase().includes(q)) : tous.filter((p) => p.length === cur.length + 1 && sameSegs(p.slice(0, cur.length), cur));
+      sheet.querySelector('.dep-liste').innerHTML = l.sort((a, b) => a.join('/').localeCompare(b.join('/'), 'fr', { numeric: true })).map((p) => `<button class="dep-dos" data-p="${esc(p.join('/'))}">${I.folder}<span>${esc(p[p.length - 1])}${q ? `<small>${esc(p.slice(0, -1).join(' › '))}</small>` : ''}</span></button>`).join('') || '<p class="muted small">Aucun sous-dossier.</p>';
+      const ici = sheet.querySelector('.dep-ici'); ici.disabled = sameSegs(cur, depuis.slice(0, -1)); ici.textContent = ici.disabled ? 'Déjà dans ce dossier' : `Déplacer dans « ${cur[cur.length - 1] || APP.rootFolder} »`;
+    };
+    sheet.querySelector('.dep-q').oninput = (e) => { q = e.target.value.trim().toLowerCase(); dessiner(); };
+    sheet.addEventListener('click', (e) => {
+      const d = e.target.closest('[data-p]'), v = e.target.closest('[data-va]');
+      if (d) { cur = d.dataset.p.split('/'); q = ''; sheet.querySelector('.dep-q').value = ''; dessiner(); }
+      if (v) { cur = cur.slice(0, Number(v.dataset.va) + 1); dessiner(); }
+      if (e.target.closest('.dep-ici')) { fini = true; closeSheet(); resolve(cur); }
+    });
+    dessiner();
+  });
+}
+const nomLibre = (dest, nom) => { if (!S.tree.idAt([...dest, nom])) return nom; const m = nom.match(/^(.*?)(\.[^.]*)?$/); for (let k = 2; ; k++) { const n = `${m[1]} (${k})${m[2] || ''}`; if (!S.tree.idAt([...dest, n])) return n; } };
+
+async function moveItem(it, { vers = null, nom = null, annulable = true } = {}) {
   // Le menu se ferme d'abord (retour dans l'historique) ; sinon ce retour fermerait aussi le sélecteur.
   if (sheetOpen()) { closeSheet(); await new Promise((r) => setTimeout(r, 250)); }
   const from = S.tree.path(it.id);
   const parent = from.slice(0, -1);
-  const opts = [{ v: '', l: APP.rootFolder, hint: 'Racine' }, ...allFolders()
-    .filter(({ p }) => !(it.folder && p.length >= from.length && sameSegs(p.slice(0, from.length), from)))
-    .map(({ p }) => ({ v: p.join('/'), l: p[p.length - 1], hint: p.length > 1 ? p.slice(0, -1).join(' › ') : '' }))];
-  const v = await choose({ title: `Déplacer « ${it.name} » vers…`, options: opts, value: parent.join('/') });
-  if (v == null) return;
-  const dest = v ? v.split('/') : [];
-  if (sameSegs(dest, parent)) return;
-  const to = [...dest, it.name];
-  if (S.tree.idAt(to)) return toast(`« ${it.name} » existe déjà dans ce dossier.`, { error: true });
-  run(async () => {
-    await S.drive.move(it.id, S.tree.idAt(dest));
+  const dest = vers || await naviguerDossier({ titre: `Déplacer « ${it.name} »`, depuis: from, exclure: it.folder ? from : null });
+  if (!dest || sameSegs(dest, parent)) return;
+  let n = nom || it.name;
+  if (S.tree.idAt([...dest, n])) {
+    const libre = nomLibre(dest, n);
+    const ok = await confirmSheet({ title: 'Nom déjà pris', text: `« ${n} » existe déjà dans ce dossier. Le déplacer sous le nom « ${libre} » ? Rien n’est écrasé.`, ok: 'Renommer et déplacer' });
+    if (!ok) return; n = libre;
+  }
+  const to = [...dest, n];
+  try {
+    await S.drive.move(it.id, S.tree.idAt(dest), n === it.name ? undefined : n);
     await S.meta.update((d) => { if (it.folder) applyFolderChange(d.settings, from, to); movePathInfos(d, from, to); });
     S.cfg = buildCfg();
     followPath(from, to);
-  }, 'Déplacé');
+    try { window.parent?.mizanClasseurDeplace?.(from.join('/'), to.join('/'), !!it.folder); } catch {}
+    await sync();
+    toast(`Déplacé dans « ${dest[dest.length - 1] || APP.rootFolder} »`, annulable ? { action: 'Annuler', onAction: () => moveItem(S.tree.items.get(it.id) || it, { vers: parent, nom: it.name, annulable: false }) } : {});
+  } catch (e) { toast((e.offline || /hors ligne|network|fetch/i.test(e.message) ? 'Pas de réseau : rien n’a été déplacé. ' : '') + e.message, { error: true }); }
 }
 
 async function deleteItem(it) {
