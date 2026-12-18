@@ -25,13 +25,25 @@ export function reattribuer(calques, pages) {
   const occ = new Map(); // empreinte → [indices de pages]
   pages.forEach((e, i) => occ.set(e, [...(occ.get(e) || []), i]));
   const parPage = new Map(), orphelins = [];
+  // pages identiques : départage par les pages voisines mémorisées (avant / après), puis par l'ordre d'apparition
+  const score = (c, i) => (c.voisins ? (c.voisins[0] === (pages[i - 1] ?? null) ? 1 : 0) + (c.voisins[1] === (pages[i + 1] ?? null) ? 1 : 0) : 0);
   for (const c of calques) {
-    const l = occ.get(c.empreinte) || [];
-    const i = l[c.rang || 0] ?? (l.length && c.rang >= l.length ? undefined : undefined);
-    if (i === undefined || parPage.has(i)) orphelins.push(c); else parPage.set(i, c);
+    const libres = (occ.get(c.empreinte) || []).filter((i) => !parPage.has(i));
+    if (!libres.length) { orphelins.push(c); continue; }
+    let i;
+    if (libres.length === 1 && (occ.get(c.empreinte) || []).length === 1) i = libres[0];
+    else {
+      const best = Math.max(...libres.map((k) => score(c, k)));
+      const candidats = libres.filter((k) => score(c, k) === best);
+      i = best > 0 ? candidats[0] : (occ.get(c.empreinte)[c.rang || 0] !== undefined && !parPage.has(occ.get(c.empreinte)[c.rang || 0]) ? occ.get(c.empreinte)[c.rang || 0] : undefined);
+    }
+    if (i === undefined) orphelins.push(c); else parPage.set(i, c);
   }
   return { parPage, orphelins };
 }
+
+/** Voisins d'une page (empreintes avant / après), mémorisés dans le calque pour départager des pages identiques. */
+export const voisinsDe = (pages, i) => [pages[i - 1] ?? null, pages[i + 1] ?? null];
 
 /** Rang d'une page parmi les pages de même empreinte (0 pour la première). */
 export const rangDe = (pages, i) => pages.slice(0, i).filter((e) => e === pages[i]).length;

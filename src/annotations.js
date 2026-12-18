@@ -46,7 +46,7 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
     // pierres tombales : un trait effacé ne revient pas par la fusion avec un autre appareil ; « Annuler » le rétablit
     const avant = new Set((c?.traits || []).map((t) => t.id)), apres = new Set(traits.map((t) => t.id));
     const supprimes = [...new Set([...(c?.supprimes || []), ...[...avant].filter((x) => !apres.has(x))])].filter((x) => !apres.has(x));
-    calques = c ? calques.map((x) => (x === c ? { ...x, traits, supprimes } : x)) : [...calques, { empreinte: e, rang, traits, supprimes }];
+    calques = c ? calques.map((x) => (x === c ? { ...x, traits, supprimes, voisins: A.voisinsDe(empreintes, i) } : x)) : [...calques, { empreinte: e, rang, voisins: A.voisinsDe(empreintes, i), traits, supprimes }];
     dessiner(i); planifierEnvoi();
   }
   function historiqueDe(i) { if (!hist.has(i)) hist.set(i, A.historique(traitsDe(i))); return hist.get(i); }
