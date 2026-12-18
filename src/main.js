@@ -915,6 +915,11 @@ function viewSettings() {
       <div class="seg">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button data-set="theme" data-v="${v}" class="${theme === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     </section>
 
+    <section class="card pad"><h2 class="sec">Annotations (essai)</h2>
+      <p class="muted small">Prototype : stylo, surligneur, formes, texte dans le lecteur PDF. Les traits sont gardés à part ; le PDF original n’est jamais modifié.</p>
+      <div class="seg">${[['0', 'Désactivées'], ['1', 'Activées']].map(([v, l]) => `<button data-set="annoter" data-v="${v}" class="${(LS.get('annoter', '0') === v) ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </section>
+
     ${offlineSection()}
 
     <section class="card pad"><h2 class="sec">Synchronisation</h2>
@@ -1071,6 +1076,7 @@ const uniq = (a) => a.filter((x, i) => a.findIndex((y) => sameName(x, y)) === i)
 async function onSetting(el) {
   const k = el.dataset.set;
   try {
+    if (k === 'annoter') { LS.set('annoter', el.dataset.v === '1' ? '1' : null); return render(); }
     if (k === 'theme') { LS.set('theme', el.dataset.v === 'auto' ? null : el.dataset.v); applyTheme(); return render(); }
     if (k === 'sync') return sync(true);
     if (k === 'install' && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; return; }

@@ -71,7 +71,7 @@ export function showViewer(f, ctx) {
   document.body.appendChild(el);
   document.body.classList.add('viewing');
   const token = {};
-  cur = { el, f, cleanup: [], token };
+  cur = { el, f, cleanup: [], token, ctx };
   const alive = () => cur && cur.token === token;
 
   el.addEventListener('click', (ev) => {
@@ -271,6 +271,11 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   }, { root: body, rootMargin: '800px 0px' });
   pages.forEach((d) => io.observe(d));
   cleanup.push(() => io.disconnect());
+  // D01 · annotations (prototype, désactivé par défaut)
+  let annot = null;
+  if (localStorage.getItem('classeur.annoter') === '1' && cur?.ctx?.drive) {
+    import('./annotations.js').then((m) => { if (alive()) annot = m.brancherAnnotations({ doc, pages, body, el, f: cur.f, drive: cur.ctx.drive, cleanup }); }).catch((e) => console.warn(e));
+  }
   // Reprendre à la page laissée (gardée par fichier, même après fermeture de l'app ou hors connexion)
   const fid = cur?.f.id, PAGES = 'classeur.pages';
   const lirePages = () => { try { return JSON.parse(localStorage.getItem(PAGES)) || {}; } catch { return {}; } };

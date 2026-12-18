@@ -1,10 +1,10 @@
 // Service worker : fonctionnement hors ligne + réception des fichiers partagés (Android).
 // Changer VERSION à chaque mise en ligne d'une nouvelle version.
-const VERSION = 'classeur-1.16.0';
+const VERSION = 'classeur-1.17.0';
 const SHELL = [
   './', 'index.html', 'redirect.html', 'manifest.webmanifest', 'css/app.css',
   'src/main.js', 'src/config.js', 'src/util.js', 'src/store.js', 'src/meta.js', 'src/auth.js',
-  'src/drive-graph.js', 'src/drive-demo.js', 'src/ui.js', 'src/viewer.js', 'src/import.js', 'src/layout.js',
+  'src/drive-graph.js', 'src/drive-demo.js', 'src/ui.js', 'src/viewer.js', 'src/annotations.js', 'src/annotations-core.js', 'src/import.js', 'src/layout.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'src/offline.js', 'src/smart.js',
   // Visionneuse PDF : disponible hors ligne dès l'installation.
   'vendor/pdfjs/pdf.min.mjs',

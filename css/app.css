@@ -684,3 +684,18 @@ body.viewing { overflow: hidden; }
 .dep-dos small { display: block; opacity: .65; font-size: 12px; }
 .dep-bas { position: sticky; bottom: 0; padding-top: 10px; }
 .dep-bas .btn { width: 100%; }
+/* D01 · annotations (prototype) */
+.vpage { position: relative; }
+.vannot { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; overflow: visible; }
+.viewer.annote .vannot { pointer-events: auto; touch-action: none; cursor: crosshair; }
+.vannot text { font-family: system-ui, sans-serif; }
+.vannot-sel { filter: drop-shadow(0 0 0.004px #2f6fd6); }
+.vannot-poignee { fill: #fff; stroke: #2f6fd6; stroke-width: 0.003; }
+.vannot-barre { position: fixed; left: 8px; right: 8px; bottom: max(10px, env(safe-area-inset-bottom)); z-index: 30; background: var(--surface, #fff); border: 1px solid var(--line, #ddd); border-radius: 14px; padding: 8px; display: grid; gap: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+.va-l { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.va-b { border: 1px solid var(--line, #ddd); background: none; border-radius: 99px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.va-b.on { background: var(--text, #111); color: var(--bg, #fff); }
+.va-c { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.va-c.on { border-color: var(--text, #111); }
+.va-fin { margin-left: auto; font-weight: 600; }
+.vbar .icon-btn.on { background: var(--text, #111); color: var(--bg, #fff); }
