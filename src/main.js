@@ -1453,7 +1453,7 @@ async function moveItem(it, { vers = null, nom = null, annulable = true } = {}) 
     try { window.parent?.mizanClasseurDeplace?.(from.join('/'), to.join('/'), !!it.folder); } catch {}
     await sync();
     toast(`Déplacé dans « ${dest[dest.length - 1] || APP.rootFolder} »`, annulable ? { action: 'Annuler', onAction: () => moveItem(S.tree.items.get(it.id) || it, { vers: parent, nom: it.name, annulable: false }) } : {});
-  } catch (e) { toast((e.offline || /hors ligne|network|fetch/i.test(e.message) ? 'Pas de réseau : rien n’a été déplacé. ' : '') + e.message, { error: true }); }
+  } catch (e) { toast(e.offline || /hors ligne|network|fetch/i.test(e.message) ? 'Pas de réseau : rien n’a été déplacé. Réessaie une fois connecté.' : e.message, { error: true }); }
 }
 
 async function deleteItem(it) {
