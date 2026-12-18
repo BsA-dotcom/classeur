@@ -274,7 +274,7 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   // D01 · annotations (prototype, désactivé par défaut)
   let annot = null;
   if (localStorage.getItem('classeur.annoter') === '1' && cur?.ctx?.drive) {
-    import('./annotations.js').then((m) => { if (alive()) annot = m.brancherAnnotations({ doc, pages, body, el, f: cur.f, drive: cur.ctx.drive, cleanup }); }).catch((e) => console.warn(e));
+    import('./annotations.js').then((m) => { if (alive()) annot = m.brancherAnnotations({ doc, pages, body, el, f: cur.f, drive: cur.ctx.drive, cleanup, dossier: cur.ctx.dossier || [], rafraichir: cur.ctx.rafraichir || (() => {}) }); }).catch((e) => console.warn(e));
   }
   // Reprendre à la page laissée (gardée par fichier, même après fermeture de l'app ou hors connexion)
   const fid = cur?.f.id, PAGES = 'classeur.pages';

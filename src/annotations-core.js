@@ -78,3 +78,29 @@ export function enregistrer(doc, calques, maintenant = new Date().toISOString())
   return { format: 1, calques, modifie: maintenant, versions };
 }
 export function restaurer(doc, i, maintenant) { const v = doc.versions?.[i]; if (!v) return doc; return enregistrer(doc, v.calques, maintenant); }
+
+/**
+ * Coordonnées affichées (0–1, origine en haut à gauche de la page telle qu'elle est vue) → points PDF de la page non pivotée
+ * (origine en bas à gauche). W, H : MediaBox non pivotée ; rot : 0, 90, 180, 270 (sens horaire, comme /Rotate).
+ */
+export function versPdf([u, v], W, H, rot = 0) {
+  switch (((rot % 360) + 360) % 360) {
+    case 90: return [v * W, u * H];
+    case 180: return [(1 - u) * W, v * H];
+    case 270: return [(1 - v) * W, (1 - u) * H];
+    default: return [u * W, (1 - v) * H];
+  }
+}
+
+/** Fusion de deux états venus de deux appareils : union des traits, sauf ceux effacés d'un côté (pierres tombales). */
+export function fusionnerCalques(a = [], b = []) {
+  const cle = (c) => c.empreinte + '#' + (c.rang || 0), out = new Map();
+  for (const c of [...a, ...b]) {
+    const x = out.get(cle(c)) || { empreinte: c.empreinte, rang: c.rang || 0, traits: [], supprimes: [] };
+    x.supprimes = [...new Set([...x.supprimes, ...(c.supprimes || [])])];
+    const ids = new Set(x.traits.map((t) => t.id)); x.traits.push(...c.traits.filter((t) => !ids.has(t.id)));
+    out.set(cle(c), x);
+  }
+  for (const x of out.values()) x.traits = x.traits.filter((t) => !x.supprimes.includes(t.id));
+  return [...out.values()];
+}

@@ -1150,7 +1150,7 @@ function openViewerFor(id) {
   }
   if (viewerFileId() === id) return;
   noteOpened(id);
-  showViewer(f, { drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onPrint: imprimable(f) ? imprimer : null, onClose: leaveViewer, onRecent: (btn) => recentPicker(f, btn) });
+  showViewer(f, { dossier: dirOf(f), rafraichir: () => Promise.resolve().then(() => sync()).catch(() => {}), drive: S.drive, offline: S.offline, place: placeLabel, onMenu: fileMenu, onDownload: download, onPrint: imprimable(f) ? imprimer : null, onClose: leaveViewer, onRecent: (btn) => recentPicker(f, btn) });
 }
 
 function leaveViewer() {

@@ -3,14 +3,14 @@
 // Rangement : .classeur/annotations/<id du fichier>.json (versions précédentes restaurables). Hors ligne : gardé sur
 // l'appareil et renvoyé à la prochaine ouverture. Deux appareils : en cas d'écriture concurrente, union des traits (rien perdu).
 import * as A from './annotations-core.js';
-import { I, toast } from './ui.js';
+import { I, toast, openSheet, closeSheet } from './ui.js';
 
 const COULEURS = ['#1b2a6b', '#d7263d', '#1f9a52', '#f08a12', '#e0409a', '#7b4fd0', '#111111', '#ffd400'];
 const NS = 'http://www.w3.org/2000/svg';
 const chemin = (fid) => ['.classeur', 'annotations', fid + '.json'];
 const attente = (fid) => 'classeur.annot.attente.' + fid;
 
-export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup }) {
+export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, dossier = [], rafraichir = () => {} }) {
   const bar = el.querySelector('.vbar');
   const btn = document.createElement('button');
   btn.className = 'icon-btn'; btn.title = 'Annoter'; btn.setAttribute('aria-label', 'Annoter'); btn.innerHTML = I.edit;
@@ -43,7 +43,10 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup })
   const traitsDe = (i) => calqueDe(i)?.traits || [];
   function poserTraits(i, traits) {
     const e = empreintes[i], rang = A.rangDe(empreintes, i), c = calqueDe(i);
-    calques = c ? calques.map((x) => (x === c ? { ...x, traits } : x)) : [...calques, { empreinte: e, rang, traits }];
+    // pierres tombales : un trait effacé ne revient pas par la fusion avec un autre appareil ; « Annuler » le rétablit
+    const avant = new Set((c?.traits || []).map((t) => t.id)), apres = new Set(traits.map((t) => t.id));
+    const supprimes = [...new Set([...(c?.supprimes || []), ...[...avant].filter((x) => !apres.has(x))])].filter((x) => !apres.has(x));
+    calques = c ? calques.map((x) => (x === c ? { ...x, traits, supprimes } : x)) : [...calques, { empreinte: e, rang, traits, supprimes }];
     dessiner(i); planifierEnvoi();
   }
   function historiqueDe(i) { if (!hist.has(i)) hist.set(i, A.historique(traitsDe(i))); return hist.get(i); }
@@ -57,8 +60,8 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup })
     try { etag = await drive.writeJson(chemin(f.id), d, etag); docAnnot = d; localStorage.removeItem(attente(f.id)); }
     catch (e) {
       if (e.status === 412) { // un autre appareil a écrit : union des traits par identifiant, rien n'est perdu
-        const r = await drive.readJson(chemin(f.id)).catch(() => null), autre = r?.data?.calques || [];
-        for (const c of autre) { const m = calques.find((x) => x.empreinte === c.empreinte && x.rang === c.rang); if (!m) calques.push(c); else { const ids = new Set(m.traits.map((t) => t.id)); m.traits.push(...c.traits.filter((t) => !ids.has(t.id))); } }
+        const r = await drive.readJson(chemin(f.id)).catch(() => null);
+        calques = A.fusionnerCalques(calques, r?.data?.calques || []); hist.clear(); toutDessiner();
         etag = r?.etag || null; docAnnot = r?.data || docAnnot; toast('Annotations fusionnées avec celles d’un autre appareil'); return envoyer();
       }
       // hors ligne : reste dans le stockage local, renvoyé à la prochaine ouverture
@@ -95,6 +98,59 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup })
   }
   const toutDessiner = () => pages.forEach((_, i) => { if (pages[i].offsetParent !== null) dessiner(i); });
 
+  // ---------- texte : éditeur intégré à la page (Entrée valide, Échap annule ; jamais de boîte système) ----------
+  function saisirTexte(i, p) {
+    const d = pages[i], ta = document.createElement('textarea'); ta.className = 'vannot-texte'; ta.rows = 1;
+    Object.assign(ta.style, { left: p[0] * 100 + '%', top: p[1] * 100 + '%', color: couleur });
+    d.appendChild(ta); setTimeout(() => ta.focus(), 0);
+    let fini = false;
+    const valider = (garder) => { if (fini) return; fini = true; const v = ta.value.trim(); ta.remove();
+      if (garder && v) faire(i, [...traitsDe(i), { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'texte', couleur, points: [p], texte: v, taille: 0.012 + epaisseur * 0.004 }]); };
+    ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); valider(true); } if (e.key === 'Escape') valider(false); };
+    ta.onblur = () => valider(true);
+  }
+
+  // ---------- export : copie annotée (nouveau fichier), l'original n'est jamais réécrit ----------
+  async function exporter() {
+    toast('Préparation de la copie annotée…');
+    try {
+      const { PDFDocument, StandardFonts, rgb } = await import('../vendor/pdf-lib.mjs');
+      const src = await drive.blob(f.id); if (!src) throw new Error('PDF indisponible hors connexion');
+      const pdf = await PDFDocument.load(await src.arrayBuffer(), { ignoreEncryption: true }), font = await pdf.embedFont(StandardFonts.Helvetica);
+      const coul = (h) => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
+      const { parPage } = A.reattribuer(calques, empreintes);
+      for (const [i, c] of parPage) {
+        const pg = pdf.getPage(i), { width: W, height: H } = pg.getSize(), rot = pg.getRotation().angle, P = (pt) => A.versPdf(pt, W, H, rot);
+        const vu = rot % 180 ? H : W; // largeur affichée, pour l'épaisseur et la taille du texte
+        for (const t of c.traits) {
+          const col = coul(t.couleur || '#111111'), ep = Math.max(0.5, (t.epaisseur || 3) / 1000 * vu * (t.type === 'surligneur' ? 5 : 1)), op = t.type === 'surligneur' ? 0.35 : 1;
+          const ligne = (a, b) => { const [x1, y1] = P(a), [x2, y2] = P(b); pg.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: ep, color: col, opacity: op, lineCap: 1 }); };
+          const [a, b] = [t.points[0], t.points[t.points.length - 1]];
+          if (t.type === 'texte') { const [x, y] = P(t.points[0]); const sz = (t.taille || 0.025) * vu; pg.drawText(String(t.texte).replace(/[^\u0020-\u00ff\u0152\u0153\u2019\u2026]/g, '?'), { x, y: y - sz, size: sz, font, color: col, rotate: { type: 'degrees', angle: rot } }); }
+          else if (t.type === 'rect') { const c4 = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]; c4.forEach((q, k) => ligne(q, c4[(k + 1) % 4])); }
+          else if (t.type === 'ellipse') { const n = 48, cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2, rx = Math.abs(b[0] - a[0]) / 2, ry = Math.abs(b[1] - a[1]) / 2;
+            for (let k = 0; k < n; k++) ligne([cx + rx * Math.cos(2 * Math.PI * k / n), cy + ry * Math.sin(2 * Math.PI * k / n)], [cx + rx * Math.cos(2 * Math.PI * (k + 1) / n), cy + ry * Math.sin(2 * Math.PI * (k + 1) / n)]); }
+          else if (t.type === 'ligne' || t.type === 'fleche') { ligne(a, b); if (t.type === 'fleche') { const ang = Math.atan2(b[1] - a[1], b[0] - a[0]), L = 0.025; for (const s of [-0.45, 0.45]) ligne(b, [b[0] - L * Math.cos(ang + s), b[1] - L * Math.sin(ang + s)]); } }
+          else for (let k = 1; k < t.points.length; k++) ligne(t.points[k - 1], t.points[k]);
+        }
+      }
+      const nom = f.name.replace(/\.pdf$/i, '') + ' (annoté).pdf';
+      await drive.upload(dossier, nom, new Blob([await pdf.save()], { type: 'application/pdf' }));
+      toast(`Copie enregistrée : « ${nom} » (l’original n’a pas changé)`); rafraichir();
+    } catch (e) { toast('Export impossible : ' + e.message, { error: true }); }
+  }
+
+  // ---------- versions : choisir dans une feuille ----------
+  function choisirVersion() {
+    const v = docAnnot?.versions || [];
+    if (!v.length) return toast('Aucune version précédente');
+    const sh = openSheet(`<div class="sheet-head"><h3>Versions des annotations</h3><button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div>
+      <p class="muted small">Restaurer remplace les annotations actuelles, qui restent elles-mêmes restaurables.</p>
+      <div class="menu">${v.map((x, n) => `<button data-n="${n}"><span>${new Date(x.le).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${x.calques.reduce((s, c) => s + c.traits.length, 0)} trait(s)</span></button>`).reverse().join('')}</div>`);
+    sh.addEventListener('click', (e) => { const b = e.target.closest('[data-n]'); if (!b) return; const n = Number(b.dataset.n);
+      docAnnot = A.restaurer(docAnnot, n); calques = docAnnot.calques; hist.clear(); closeSheet(); toutDessiner(); planifierEnvoi(); toast('Version restaurée'); });
+  }
+
   // ---------- gestes ----------
   function brancherGestes(s, i) {
     let encours = null, glisse = null, defile = null;
@@ -112,7 +168,7 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup })
         if (sel?.page === i) { const b = A.boite(sel.t); if (Math.abs(p[0] - b.x1) < 0.03 && Math.abs(p[1] - b.y1) < 0.03) { glisse = { mode: 'taille', p0: p, t0: sel.t, b }; return; } }
         sel = t ? { page: i, id: t.id, t } : null; dessiner(i); if (t) glisse = { mode: 'deplacer', p0: p, t0: t }; return;
       }
-      if (outil === 'texte') { const txt = prompt('Texte'); if (txt && txt.trim()) faire(i, [...traitsDe(i), { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'texte', couleur, points: [p], texte: txt.trim(), taille: 0.012 + epaisseur * 0.004 }]); return; }
+      if (outil === 'texte') { saisirTexte(i, p); return; }
       encours = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: outil, couleur, epaisseur, points: [p] };
     });
     s.addEventListener('pointermove', (e) => {
@@ -143,7 +199,7 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup })
       <div class="va-l">${COULEURS.map((c) => `<button class="va-c ${couleur === c ? 'on' : ''}" style="background:${c}" data-c="${c}" aria-label="Couleur ${c}"></button>`).join('')}
         <input type="range" min="1" max="12" value="${epaisseur}" data-ep aria-label="Épaisseur"></div>
       <div class="va-l"><button class="va-b" data-a="annuler">Annuler</button><button class="va-b" data-a="retablir">Rétablir</button><button class="va-b" data-a="voir">${visibles ? 'Masquer' : 'Afficher'}</button>
-        <button class="va-b ${doigt ? 'on' : ''}" data-a="doigt">Au doigt</button><button class="va-b" data-a="versions">Versions</button>${sel ? '<button class="va-b" data-a="suppr">Supprimer</button>' : ''}<button class="va-b va-fin" data-a="fin">Terminé</button></div>`;
+        <button class="va-b ${doigt ? 'on' : ''}" data-a="doigt">Au doigt</button><button class="va-b" data-a="versions">Versions</button><button class="va-b" data-a="exporter">Exporter une copie</button>${sel ? '<button class="va-b" data-a="suppr">Supprimer</button>' : ''}<button class="va-b va-fin" data-a="fin">Terminé</button></div>`;
   }
   barre.addEventListener('click', (e) => {
     const o = e.target.closest('[data-o]'), c = e.target.closest('[data-c]'), a = e.target.closest('[data-a]')?.dataset.a;
@@ -155,12 +211,8 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup })
     if (a === 'voir') { visibles = !visibles; toutDessiner(); }
     if (a === 'doigt') doigt = !doigt;
     if (a === 'suppr' && sel) { const p = sel.page; faire(p, traitsDe(p).filter((t) => t.id !== sel.id)); sel = null; }
-    if (a === 'versions') {
-      const v = docAnnot?.versions || [];
-      if (!v.length) toast('Aucune version précédente');
-      else { const k = prompt(`Restaurer quelle version ? (1 = la plus ancienne, ${v.length} = la plus récente)\n${v.map((x, n) => `${n + 1} · ${new Date(x.le).toLocaleString('fr-FR')}`).join('\n')}`);
-        const n = Number(k) - 1; if (v[n]) { docAnnot = A.restaurer(docAnnot, n); calques = docAnnot.calques; hist.clear(); toutDessiner(); planifierEnvoi(); toast('Version restaurée (l’actuelle reste dans les versions)'); } }
-    }
+    if (a === 'versions') choisirVersion();
+    if (a === 'exporter') exporter();
     if (a === 'fin') return basculer(false);
     barreHtml();
   });
