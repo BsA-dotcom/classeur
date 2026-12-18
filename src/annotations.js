@@ -227,6 +227,9 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
   }
   btn.onclick = () => basculer(!actif);
   // affichage des annotations existantes même hors mode annotation
-  (async () => { await charger(); if (!calques.length) return; empreintes = await calculerEmpreintes(); toutDessiner(); })();
+  // annotations dont la page est indiscernable (pages identiques réorganisées) : jamais placées au hasard, gardées, signalées
+  const signalerAmbigus = () => { const { ambigus, orphelins } = A.reattribuer(calques, empreintes); const n = ambigus.length + orphelins.length;
+    if (n) toast(`${n} annotation${n > 1 ? 's' : ''} conservée${n > 1 ? 's' : ''} mais non affichée${n > 1 ? 's' : ''} : ${ambigus.length ? 'pages identiques indiscernables' : 'page introuvable'} (rien n’est perdu ; « Versions » permet de revenir en arrière)`, { ms: 8000 }); };
+  (async () => { await charger(); if (!calques.length) return; empreintes = await calculerEmpreintes(); toutDessiner(); signalerAmbigus(); })();
   return { redessiner: toutDessiner };
 }

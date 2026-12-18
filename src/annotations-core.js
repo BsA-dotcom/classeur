@@ -24,22 +24,41 @@ export function empreintePage({ w, h, texte = '', vignette = [] }) {
 export function reattribuer(calques, pages) {
   const occ = new Map(); // empreinte → [indices de pages]
   pages.forEach((e, i) => occ.set(e, [...(occ.get(e) || []), i]));
-  const parPage = new Map(), orphelins = [];
-  // pages identiques : départage par les pages voisines mémorisées (avant / après), puis par l'ordre d'apparition
-  const score = (c, i) => (c.voisins ? (c.voisins[0] === (pages[i - 1] ?? null) ? 1 : 0) + (c.voisins[1] === (pages[i + 1] ?? null) ? 1 : 0) : 0);
+  const parPage = new Map(), orphelins = [], ambigus = [];
+  const sig = (i) => `${pages[i - 1] ?? '∅'}|${pages[i + 1] ?? '∅'}`;
+  // 1. empreinte unique de part et d'autre : rattachement direct
+  // 2. pages identiques : groupe de calques de même empreinte et mêmes voisins ↔ pages de même empreinte et mêmes voisins.
+  //    Même nombre des deux côtés → rattachement dans l'ordre (rien n'a bougé dans ce groupe). Nombre différent
+  //    (page identique insérée ou retirée au milieu d'une suite indiscernable) → AMBIGU : aucun rattachement arbitraire,
+  //    les calques sont gardés intacts et signalés « à replacer ».
+  const groupes = new Map();
   for (const c of calques) {
-    const libres = (occ.get(c.empreinte) || []).filter((i) => !parPage.has(i));
-    if (!libres.length) { orphelins.push(c); continue; }
-    let i;
-    if (libres.length === 1 && (occ.get(c.empreinte) || []).length === 1) i = libres[0];
-    else {
-      const best = Math.max(...libres.map((k) => score(c, k)));
-      const candidats = libres.filter((k) => score(c, k) === best);
-      i = best > 0 ? candidats[0] : (occ.get(c.empreinte)[c.rang || 0] !== undefined && !parPage.has(occ.get(c.empreinte)[c.rang || 0]) ? occ.get(c.empreinte)[c.rang || 0] : undefined);
-    }
-    if (i === undefined) orphelins.push(c); else parPage.set(i, c);
+    const l = occ.get(c.empreinte) || [];
+    if (!l.length) { orphelins.push(c); continue; }
+    if (l.length === 1 && calques.filter((x) => x.empreinte === c.empreinte).length === 1) { parPage.set(l[0], c); continue; }
+    const k = c.empreinte + '#' + (c.voisins ? `${c.voisins[0] ?? '∅'}|${c.voisins[1] ?? '∅'}` : '?');
+    groupes.set(k, [...(groupes.get(k) || []), c]);
   }
-  return { parPage, orphelins };
+  const reste = [];
+  // passe 1 : voisins identiques des deux côtés
+  for (const [k, g] of groupes) {
+    const [empreinte, s0] = k.split('#');
+    g.sort((a, b) => (a.rang || 0) - (b.rang || 0));
+    if (s0 === '?') { // anciens calques sans voisins : ordre d'apparition, si la page existe encore à ce rang
+      for (const c of g) { const i = occ.get(empreinte)[c.rang || 0]; if (i !== undefined && !parPage.has(i)) parPage.set(i, c); else orphelins.push(c); }
+      continue;
+    }
+    const exactes = occ.get(empreinte).filter((i) => !parPage.has(i) && sig(i) === s0);
+    if (exactes.length === g.length) g.forEach((c, n) => parPage.set(exactes[n], c)); else reste.push([empreinte, s0, g]);
+  }
+  // passe 2 : un seul voisin concordant (page insérée ou retirée juste à côté) — seulement si la correspondance est unique
+  for (const [empreinte, s0, g] of reste) {
+    const [av, ap] = s0.split('|'), libres = occ.get(empreinte).filter((i) => !parPage.has(i));
+    const partielles = libres.filter((i) => (pages[i - 1] ?? '∅') === av || (pages[i + 1] ?? '∅') === ap);
+    if (partielles.length === g.length) g.forEach((c, n) => parPage.set(partielles[n], c));
+    else ambigus.push(...g); // indiscernable : signalé, jamais rattaché au hasard ; calques gardés intacts
+  }
+  return { parPage, orphelins, ambigus };
 }
 
 /** Voisins d'une page (empreintes avant / après), mémorisés dans le calque pour départager des pages identiques. */
