@@ -2,3 +2,11 @@ name = "classeur-chatgpt"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
+preview_urls = true # préversion vérifiée avant la bascule
+
+# Lecture des PDF (lecture.js) : le navigateur de Cloudflare dessine les pages avec le pdf.js de l'app. Offre gratuite : 10 min par jour.
+[browser]
+binding = "BROWSER"
+
+[assets]
+directory = "../vendor/pdfjs"

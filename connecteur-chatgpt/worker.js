@@ -8,6 +8,7 @@
 
 import { SUBJECTS, CATEGORIES, SUBJECT_COLORS } from '../src/config.js';
 import { appAuth } from './app-auth.js';
+import { lirePages, pageRendu, IMAGES } from './lecture.js';
 import { subjectList, catList, applyFolderChange, showSubject, showCat, setSubjectName, setCatName, hideSubject, hideCat } from '../src/layout.js';
 
 const CLIENT_ID = 'ffba5a2b-d5d9-491c-b5c7-bc704f2a99a8'; // inscription Azure « Classeur » (la même que l'app)
@@ -16,7 +17,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.4.3';
+const VERSION = '1.5.0';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
@@ -51,6 +52,7 @@ export default {
     if (req.method === 'OPTIONS') return cors(new Response(null, { status: 204 }));
     try {
       switch (url.pathname) {
+        case '/rendu': return pageRendu(); // ouverte par le navigateur de Cloudflare (voir lecture.js)
         case '/': return text(`Connecteur Classeur pour ChatGPT ${VERSION}. Adresse MCP : ${origin}/mcp`);
         case '/.well-known/oauth-protected-resource':
         case '/.well-known/oauth-protected-resource/mcp':
@@ -72,7 +74,7 @@ export default {
         case '/register': return register(req);
         case '/authorize': return authorize(url);
         case '/token': return token(req);
-        case '/mcp': return mcp(req, origin);
+        case '/mcp': return mcp(req, origin, env);
         default: return cors(new Response('Introuvable', { status: 404 }));
       }
     } catch (e) {
@@ -139,7 +141,7 @@ async function token(req) {
 }
 
 // ---------------------------------------------------------------- MCP (HTTP « streamable », sans session)
-async function mcp(req, origin) {
+async function mcp(req, origin, env) {
   const auth = req.headers.get('authorization') || '';
   const challenge = { 'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` };
   if (req.method !== 'POST') return cors(new Response('Méthode non prise en charge', { status: 405, headers: { Allow: 'POST' } }));
@@ -149,7 +151,7 @@ async function mcp(req, origin) {
   const handle = async (m) => {
     if (m.id === undefined) return null; // notification
     try {
-      return { jsonrpc: '2.0', id: m.id, result: await rpc(m, tok) };
+      return { jsonrpc: '2.0', id: m.id, result: await rpc(m, tok, { env, origin }) };
     } catch (e) {
       if (e.status === 401) throw e;
       return { jsonrpc: '2.0', id: m.id, error: { code: e.rpc || -32603, message: e.message } };
@@ -168,7 +170,7 @@ async function mcp(req, origin) {
   }
 }
 
-async function rpc(m, tok) {
+async function rpc(m, tok, ici) {
   switch (m.method) {
     case 'initialize':
       return {
@@ -183,7 +185,8 @@ async function rpc(m, tok) {
       const t = TOOLS.find((x) => x.name === m.params?.name);
       if (!t) throw Object.assign(new Error('Outil inconnu : ' + m.params?.name), { rpc: -32602 });
       try {
-        const out = await t.run(new Graph(tok), m.params.arguments || {});
+        const out = await t.run(new Graph(tok), m.params.arguments || {}, ici);
+        if (out?.contenu) return { content: out.contenu }; // pages d'un PDF, photo : texte et images
         return { content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out, null, 1) }], structuredContent: typeof out === 'string' ? undefined : out };
       } catch (e) {
         if (e.status === 401) throw e;
@@ -521,10 +524,10 @@ const TOOLS = [
   {
     name: 'lire_fichier',
     title: 'Lire un fichier',
-    description: 'Lit le contenu d\'un fichier texte (txt, md, tex, py, csv, json…) ou renvoie les informations d\'un autre fichier (PDF, image…) avec un lien de téléchargement temporaire.',
-    inputSchema: { type: 'object', required: ['chemin'], properties: { chemin: pathProp('Chemin du fichier, ex. « Mathématiques/Cours/Ch. 01 Logique/Résumé.md ».') } },
+    description: 'Lit un fichier. Texte (txt, md, tex, py, csv, json…) : son contenu. PDF, même numérisé ou manuscrit : pour chaque page, le texte et l\'IMAGE de la page (formules, schémas, figures), 5 pages par appel ; « pages » donne la suite. Photo (jpg, png, webp) : l\'image. Autre format : informations et lien temporaire.',
+    inputSchema: { type: 'object', required: ['chemin'], properties: { chemin: pathProp('Chemin du fichier, ex. « Mathématiques/Cours/Ch. 01 Logique/Résumé.md ».'), pages: { type: 'string', description: 'PDF seulement, facultatif : « 3 », « 6-10 », « 1,4-6 ». Sans rien : les 5 premières.' } } },
     annotations: RO,
-    async run(g, a) {
+    async run(g, a, ici) {
       const it = await g.item(a.chemin);
       if (it.folder) throw new Error('C\'est un dossier : utilise « arborescence »');
       const ext = (it.name.split('.').pop() || '').toLowerCase();
@@ -535,6 +538,7 @@ const TOOLS = [
         const txt = await (await fetch(it['@microsoft.graph.downloadUrl'])).text();
         return `${JSON.stringify(info)}\n\n${txt}`;
       }
+      if (ext === 'pdf' || IMAGES.includes(ext)) return { contenu: await lirePages(ici, it, info, { photo: ext !== 'pdf', pages: a.pages }) };
       return { ...info, lien_telechargement_temporaire: it['@microsoft.graph.downloadUrl'], note: 'Contenu non textuel : lien valable environ 1 heure.' };
     },
   },
