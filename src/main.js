@@ -6,6 +6,7 @@ import { createAuth } from './auth.js';
 import { GraphDrive } from './drive-graph.js';
 import { DemoDrive } from './drive-demo.js';
 import { I, toast, openSheet, closeSheet, sheetOpen, confirmSheet, promptSheet, choose } from './ui.js';
+import { attendre, enFond, echange } from './attente.js';
 import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
 import { subjectList, catList, applyFolderChange, movePathInfos, showSubject } from './layout.js';
@@ -269,9 +270,10 @@ async function start(drive, key, shared) {
   window.addEventListener('online', () => sync());
 }
 
+GraphDrive.suivre = echange; // un geste qui attend OneDrive le montre toujours
 function sync(full = false) {
   if (S.syncing) return S.syncing.then(() => sync(full));
-  S.syncing = (async () => {
+  S.syncing = enFond(async () => {
     setSyncUI(true);
     const hadError = !!S.error;
     try {
@@ -294,7 +296,7 @@ function sync(full = false) {
       setSyncUI(false);
       if (full || hadError !== !!S.error || S.renderedVersion !== S.tree.version) render();
     }
-  })();
+  });
   return S.syncing;
 }
 
@@ -1078,7 +1080,7 @@ async function onSetting(el) {
   try {
     if (k === 'annoter') { LS.set('annoter', el.dataset.v === '1' ? '1' : null); return render(); }
     if (k === 'theme') { LS.set('theme', el.dataset.v === 'auto' ? null : el.dataset.v); applyTheme(); return render(); }
-    if (k === 'sync') return sync(true);
+    if (k === 'sync') return attendre(el, 'Synchronisation…', () => sync(true));
     if (k === 'install' && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; return; }
     if (k === 'leave-demo') { LS.set('mode', null); return location.reload(); }
     if (k === 'logout') {
@@ -1159,15 +1161,14 @@ function leaveViewer() {
 }
 
 // Le fichier lui-même (copie hors ligne d'abord) : un lien vers OneDrive ne se télécharge pas depuis un cadre ni dans l'appli Android.
-async function octets(f, format = null) {
-  const b = (await S.offline?.get(f, format).catch(() => null)) || (await S.drive.blob(f.id, format));
+async function octets(f, format = null, surPart) {
+  const b = (await S.offline?.get(f, format).catch(() => null)) || (await S.drive.blob(f.id, format, surPart));
   if (!b) throw new Error('Fichier de démonstration : pas de contenu.');
   return b;
 }
 async function download(f) {
   try {
-    toast('Préparation…');
-    const blob = await octets(f);
+    const blob = await attendre(null, 'Préparation du fichier…', (dire) => octets(f, null, (p) => dire(`Préparation du fichier · ${Math.round(p * 100)} %`)));
     const natif = await window.parent?.mizanFichier?.({ action: 'enregistrer', nom: f.name, blob });
     if (natif != null) return natif && toast(natif);
     const u = URL.createObjectURL(blob), a = document.createElement('a');
@@ -1180,8 +1181,7 @@ const IMPRIMABLE = /\.(pdf|jpe?g|png|gif|webp|bmp)$/i, CONVERTIBLE = /\.(docx?|p
 export const imprimable = (f) => IMPRIMABLE.test(f.name) || CONVERTIBLE.test(f.name);
 async function imprimer(f) {
   try {
-    toast('Préparation de l’impression…');
-    const blob = await octets(f, CONVERTIBLE.test(f.name) ? 'pdf' : null);
+    const blob = await attendre(null, 'Préparation de l’impression…', () => octets(f, CONVERTIBLE.test(f.name) ? 'pdf' : null));
     const natif = await window.parent?.mizanFichier?.({ action: 'imprimer', nom: f.name, blob });
     if (natif != null) return natif && toast(natif, { error: true });
     const u = URL.createObjectURL(blob), fr = document.createElement('iframe');
@@ -1272,8 +1272,10 @@ async function toggleOffline(id) {
   const size = files.reduce((s, f) => s + (f.size || 0), 0);
   if (it.folder && size > 300e6 && !(await confirmSheet({ title: 'Garder ce dossier hors ligne ?',
     text: `${plural(files.length, 'fichier', 'fichiers')}, environ ${fmtSize(size)} à télécharger sur cet appareil.`, ok: 'Télécharger' }))) return;
-  toast(`Téléchargement pour le hors ligne : ${plural(files.length, 'fichier', 'fichiers')}…`);
-  await S.offline.pin(id);
+  await attendre(null, `Téléchargement pour le hors ligne : ${plural(files.length, 'fichier', 'fichiers')}…`, async (dire) => {
+    const t = setInterval(() => { const p = S.offline.progress; if (p) dire(`Téléchargement pour le hors ligne · ${p.done}/${p.total}`); }, 400);
+    try { await S.offline.pin(id); } finally { clearInterval(t); }
+  });
   const left = files.filter((f) => !S.offline.has(f)).length;
   toast(left ? `${plural(files.length - left, 'fichier disponible', 'fichiers disponibles')} hors ligne, ${left} restant(s) (connexion ?)` : `« ${it.name} » est disponible hors ligne`);
 }
@@ -1364,7 +1366,7 @@ async function renameAt(segs, what) {
     await S.meta.update((d) => { applyFolderChange(d.settings, segs, to); movePathInfos(d, segs, to); });
     S.cfg = buildCfg();
     followPath(segs, to);
-  }, 'Renommé');
+  }, 'Renommé', 'Renommage…');
 }
 
 // Supprime un dossier (corbeille OneDrive). Une matière ou catégorie prévue disparaît aussi de l'affichage.
@@ -1383,7 +1385,7 @@ async function deleteAt(segs) {
     await S.meta.update((d) => { applyFolderChange(d.settings, segs, null); });
     S.cfg = buildCfg();
     followPath(segs, null);
-  }, id ? 'Supprimé (corbeille OneDrive)' : 'Supprimé');
+  }, id ? 'Supprimé (corbeille OneDrive)' : 'Supprimé', 'Suppression…');
 }
 
 // Tous les dossiers visibles, pour choisir une destination.
@@ -1446,12 +1448,14 @@ async function moveItem(it, { vers = null, nom = null, annulable = true } = {}) 
   }
   const to = [...dest, n];
   try {
+    await attendre(null, 'Déplacement…', async () => {
     await S.drive.move(it.id, S.tree.idAt(dest), n === it.name ? undefined : n);
     await S.meta.update((d) => { if (it.folder) applyFolderChange(d.settings, from, to); movePathInfos(d, from, to); });
     S.cfg = buildCfg();
     followPath(from, to);
     try { window.parent?.mizanClasseurDeplace?.(from.join('/'), to.join('/'), !!it.folder); } catch {}
     await sync();
+    });
     toast(`Déplacé dans « ${dest[dest.length - 1] || APP.rootFolder} »`, annulable ? { action: 'Annuler', onAction: () => moveItem(S.tree.items.get(it.id) || it, { vers: parent, nom: it.name, annulable: false }) } : {});
   } catch (e) { toast(e.offline || /hors ligne|network|fetch/i.test(e.message) ? 'Pas de réseau : rien n’a été déplacé. Réessaie une fois connecté.' : e.message, { error: true }); }
 }
@@ -1464,7 +1468,7 @@ async function deleteItem(it) {
     text: (it.folder && n ? `Ce dossier contient ${plural(n, 'fichier', 'fichiers')}. ` : '') + 'Tout part dans la corbeille OneDrive, récupérable pendant 30 jours.',
     ok: 'Supprimer', danger: true,
   });
-  if (ok) run(() => S.drive.remove(it.id), 'Supprimé (corbeille OneDrive)');
+  if (ok) run(() => S.drive.remove(it.id), 'Supprimé (corbeille OneDrive)', 'Suppression…');
 }
 
 async function newFolder(segs) {
@@ -1472,13 +1476,12 @@ async function newFolder(segs) {
   if (!name) return;
   const n = cleanName(name);
   if (S.tree.idAt([...segs, n])) return toast(`« ${n} » existe déjà ici.`, { error: true });
-  run(async () => { await S.drive.ensureFolder([...segs, n]); S.cfg = buildCfg(); }, 'Dossier créé');
+  run(async () => { await S.drive.ensureFolder([...segs, n]); S.cfg = buildCfg(); }, 'Dossier créé', 'Création du dossier…');
 }
 
-async function run(fn, okMsg) {
+async function run(fn, okMsg, enCours = 'Un instant…') {
   try {
-    await fn();
-    await sync();
+    await attendre(null, enCours, async () => { await fn(); await sync(); });
     if (okMsg) toast(okMsg);
   } catch (e) {
     toast(e.message, { error: true });
@@ -1774,6 +1777,7 @@ function openEdit(f) {
     const oldDir = dirOf(f);
     const newDir = destSegs(st) || oldDir;
     try {
+      await attendre(null, 'Enregistrement…', async () => {
       if (!sameSegs(newDir, oldDir)) {
         const pid = await S.drive.ensureFolder(newDir);
         await S.drive.move(f.id, pid, name !== f.name ? name : undefined);
@@ -1783,6 +1787,7 @@ function openEdit(f) {
       await saveFileMeta([f.id], st);
       closeSheet();
       await sync();
+      });
       toast('Modifications enregistrées');
     } catch (err) {
       busy = false;

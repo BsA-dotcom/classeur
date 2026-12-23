@@ -4,6 +4,7 @@
 // l'appareil et renvoyé à la prochaine ouverture. Deux appareils : en cas d'écriture concurrente, union des traits (rien perdu).
 import * as A from './annotations-core.js';
 import { I, toast, openSheet, closeSheet } from './ui.js';
+import { attendre, enFond } from './attente.js';
 
 const COULEURS = ['#1b2a6b', '#d7263d', '#1f9a52', '#f08a12', '#e0409a', '#7b4fd0', '#111111', '#ffd400'];
 const NS = 'http://www.w3.org/2000/svg';
@@ -33,7 +34,7 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
     return out;
   }
   async function charger() {
-    let r = null; try { r = await drive.readJson(chemin(f.id)); } catch {}
+    let r = null; try { r = await enFond(() => drive.readJson(chemin(f.id))); } catch {}
     docAnnot = r?.data || null; etag = r?.etag || null;
     const local = localStorage.getItem(attente(f.id)); // modification hors ligne pas encore envoyée
     if (local) { try { docAnnot = JSON.parse(local); } catch {} }
@@ -57,10 +58,10 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
   function planifierEnvoi() { clearTimeout(minuterie); const d = A.enregistrer(docAnnot, calques); localStorage.setItem(attente(f.id), JSON.stringify(d)); minuterie = setTimeout(envoyer, 1500); }
   async function envoyer() {
     const d = A.enregistrer(docAnnot, calques);
-    try { etag = await drive.writeJson(chemin(f.id), d, etag); docAnnot = d; localStorage.removeItem(attente(f.id)); }
+    try { etag = await enFond(() => drive.writeJson(chemin(f.id), d, etag)); docAnnot = d; localStorage.removeItem(attente(f.id)); }
     catch (e) {
       if (e.status === 412) { // un autre appareil a écrit : union des traits par identifiant, rien n'est perdu
-        const r = await drive.readJson(chemin(f.id)).catch(() => null);
+        const r = await enFond(() => drive.readJson(chemin(f.id))).catch(() => null);
         calques = A.fusionnerCalques(calques, r?.data?.calques || []); hist.clear(); toutDessiner();
         etag = r?.etag || null; docAnnot = r?.data || docAnnot; toast('Annotations fusionnées avec celles d’un autre appareil'); return envoyer();
       }
@@ -111,8 +112,7 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
   }
 
   // ---------- export : copie annotée (nouveau fichier), l'original n'est jamais réécrit ----------
-  async function exporter() {
-    toast('Préparation de la copie annotée…');
+  const exporter = () => attendre(null, 'Préparation de la copie annotée…', async (dire) => {
     try {
       const { PDFDocument, StandardFonts, rgb } = await import('../vendor/pdf-lib.mjs');
       const src = await drive.blob(f.id); if (!src) throw new Error('PDF indisponible hors connexion');
@@ -135,10 +135,10 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
         }
       }
       const nom = f.name.replace(/\.pdf$/i, '') + ' (annoté).pdf';
-      await drive.upload(dossier, nom, new Blob([await pdf.save()], { type: 'application/pdf' }));
+      dire('Enregistrement de la copie…'); await drive.upload(dossier, nom, new Blob([await pdf.save()], { type: 'application/pdf' }));
       toast(`Copie enregistrée : « ${nom} » (l’original n’a pas changé)`); rafraichir();
     } catch (e) { toast('Export impossible : ' + e.message, { error: true }); }
-  }
+  });
 
   // ---------- versions : choisir dans une feuille ----------
   function choisirVersion() {
@@ -221,7 +221,7 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
 
   async function basculer(on) {
     actif = on; btn.classList.toggle('on', on); barre.hidden = !on; el.classList.toggle('annote', on);
-    if (on && !empreintes) { toast('Préparation des annotations…'); [empreintes] = await Promise.all([calculerEmpreintes(), charger()]); }
+    if (on && !empreintes) [empreintes] = await attendre(null, 'Préparation des annotations…', () => Promise.all([calculerEmpreintes(), charger()]));
     if (!on) { sel = null; if (localStorage.getItem(attente(f.id))) envoyer(); }
     barreHtml(); toutDessiner();
   }

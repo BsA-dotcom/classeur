@@ -19,6 +19,8 @@ export const toItem = (g) => g.deleted
       mime: g.file?.mimeType,
     };
 
+const LIMITE = 30e3, muet = () => Object.assign(new Error('OneDrive ne répond pas. Vérifie ta connexion, puis réessaie.'), { offline: true, muet: true });
+
 export class GraphDrive {
   constructor(auth, rootName) {
     this.auth = auth;
@@ -27,7 +29,10 @@ export class GraphDrive {
     this.demo = false;
   }
 
-  async req(method, url, { body, headers = {}, auth = true } = {}) {
+  /** GraphDrive.suivre (posé par l'appli) : montre l'attente d'un échange né d'un geste (attente.js). */
+  async req(...a) { const fin = GraphDrive.suivre?.(); try { return await this.demander(...a); } finally { fin?.(); } }
+  // Toute demande a une limite de temps : après un changement de réseau, elles restaient suspendues sans jamais échouer (23/12/2026).
+  async demander(method, url, { body, headers = {}, auth = true } = {}) {
     if (!url.startsWith('http')) url = G + url;
     let payload = body;
     const h = { ...headers };
@@ -37,13 +42,17 @@ export class GraphDrive {
     }
     for (let attempt = 0; ; attempt++) {
       if (auth) h.Authorization = 'Bearer ' + (await this.auth.token());
-      let r;
+      let r; const coupe = new AbortController(), minuterie = setTimeout(() => coupe.abort(), LIMITE + (payload?.size || 0) / 20);
       try {
-        r = await fetch(url, { method, headers: h, body: payload, cache: 'no-store' });
+        r = await fetch(url, { method, headers: h, body: payload, cache: 'no-store', signal: coupe.signal });
       } catch (e) {
+        clearTimeout(minuterie);
+        // un ajout sans réponse a pu aboutir : le renvoyer créerait un double « (1) »
+        if (coupe.signal.aborted) { if (attempt < 1 && !/conflictBehavior=rename/.test(url)) continue; throw muet(); }
         if (attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
         throw Object.assign(new Error('Connexion impossible. Vérifie ta connexion internet.'), { offline: true });
       }
+      if (!r.ok || r.status === 204) clearTimeout(minuterie);
       if ([429, 500, 502, 503, 504].includes(r.status) && attempt < 4) {
         await sleep((Number(r.headers.get('Retry-After')) || 2 ** attempt) * 1000);
         continue;
@@ -56,7 +65,7 @@ export class GraphDrive {
       }
       if (r.status === 204) return null;
       const ct = r.headers.get('content-type') || '';
-      return ct.includes('json') ? r.json() : r.text();
+      try { return await (ct.includes('json') ? r.json() : r.text()); } catch (e) { if (coupe.signal.aborted) throw muet(); throw e; } finally { clearTimeout(minuterie); }
     }
   }
 
@@ -157,44 +166,47 @@ export class GraphDrive {
 
   async thumbnail(id, size = 'medium') {
     try {
-      const t = await this.req('GET', `/me/drive/items/${id}/thumbnails/0/${size}`);
+      const t = await this.demander('GET', `/me/drive/items/${id}/thumbnails/0/${size}`);
       return t.url || null;
     } catch { return null; }
   }
 
   async downloadUrl(id) {
-    const it = await this.req('GET', `/me/drive/items/${id}`);
+    const it = await this.demander('GET', `/me/drive/items/${id}`); // l'écran qui ouvre le fichier montre déjà l'avancement
     return it['@microsoft.graph.downloadUrl'];
   }
 
   // Contenu du fichier, pour l'afficher dans l'app. format = 'pdf' : conversion par OneDrive
   // (Word, PowerPoint, Excel…).
   async blob(id, format, onProgress) {
-    let r;
+    let r; const coupe = new AbortController(); let minuterie = setTimeout(() => coupe.abort(), format ? 3 * LIMITE : LIMITE); // conversion Office : plus long
     try {
       if (format) {
         r = await fetch(`${G}/me/drive/items/${id}/content?format=${format}`, {
-          headers: { Authorization: 'Bearer ' + (await this.auth.token()) },
+          headers: { Authorization: 'Bearer ' + (await this.auth.token()) }, signal: coupe.signal,
         });
       } else {
-        r = await fetch(await this.downloadUrl(id));
+        r = await fetch(await this.downloadUrl(id), { signal: coupe.signal });
       }
     } catch (e) {
-      if (e.status) throw e;
+      if (e.status || e.muet) throw e;
+      if (coupe.signal.aborted) throw muet();
       throw Object.assign(new Error('Connexion impossible'), { offline: true });
-    }
+    } finally { clearTimeout(minuterie); }
     if (!r.ok) throw Object.assign(new Error(`Erreur OneDrive (${r.status})`), { status: r.status });
     const total = Number(r.headers.get('content-length')) || 0;
-    if (!r.body || !total || !onProgress) return r.blob();
+    if (!r.body) return r.blob();
     const reader = r.body.getReader();
     const parts = [];
     let got = 0;
     for (;;) {
-      const { done, value } = await reader.read();
+      minuterie = setTimeout(() => coupe.abort(), LIMITE); // plus rien n'arrive : on le dit au lieu d'attendre sans fin
+      let x; try { x = await reader.read(); } catch (e) { throw coupe.signal.aborted ? muet() : Object.assign(new Error('Connexion impossible'), { offline: true }); } finally { clearTimeout(minuterie); }
+      const { done, value } = x;
       if (done) break;
       parts.push(value);
       got += value.length;
-      onProgress(got / total);
+      if (total) onProgress?.(Math.min(1, got / total));
     }
     return new Blob(parts, { type: r.headers.get('content-type') || '' });
   }
@@ -207,7 +219,7 @@ export class GraphDrive {
       if (e.status === 404) return null;
       throw e;
     }
-    const r = await fetch(it['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+    const r = await fetch(it['@microsoft.graph.downloadUrl'], { cache: 'no-store', signal: AbortSignal.timeout?.(LIMITE) });
     return { data: await r.json(), etag: it.eTag };
   }
 
