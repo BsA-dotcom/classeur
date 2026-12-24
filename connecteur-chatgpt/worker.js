@@ -7,6 +7,7 @@
 //   puis traduit les outils MCP en appels Microsoft Graph avec le jeton reçu.
 
 import { SUBJECTS, CATEGORIES, SUBJECT_COLORS } from '../src/config.js';
+import { voieLibre, insister, OCCUPE } from './attente.js';
 import { appAuth } from './app-auth.js';
 import { lirePages, pageRendu, IMAGES } from './lecture.js';
 import { subjectList, catList, applyFolderChange, showSubject, showCat, setSubjectName, setCatName, hideSubject, hideCat } from '../src/layout.js';
@@ -17,7 +18,7 @@ const SCOPES = 'Files.ReadWrite.AppFolder User.Read offline_access';
 const G = 'https://graph.microsoft.com/v1.0';
 const ROOT = '/me/drive/special/approot';
 const META = '.classeur/donnees.json';
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 
 const RULES = `Tu gères le dossier « Classeur » (OneDrive/Applications/Classeur) d'un élève de prépa MPSI/MP.
 L'app Classeur (PC + téléphone) affiche exactement cette arborescence : tout ce que tu fais y apparaît en moins d'une minute.
@@ -32,6 +33,7 @@ Modèle de départ (à suivre sauf si l'utilisateur a changé la structure ou de
 - Annales de concours : <Matière>/Annales/<Concours>/<Session> - <Épreuve> - <Titre>/ avec « Énoncé.pdf » et « Corrigé - <Auteur>.pdf » côte à côte ; renseigne concours, session et thèmes avec « infos_fichier » (filtres de l'app).
 - Chapitres : « Ch. NN Titre » (deux chiffres). Noms de fichiers courts, numéro en premier : « DL4 - Continuité uniforme.pdf ».
 - Pas de caractères " * : < > ? / \\ | # % dans les noms. Chemins de moins de 250 caractères.
+- Pages scannées reçues dans Mizan (lots) : décide leur rangement avec le connecteur Mizan (boite_lot_decider, avec « tourner » pour redresser une page) et laisse Mizan fusionner ; ne remplace pas toi-même le PDF d'un cours pour un lot. Si un outil répond que Mizan est en train de ranger, attends deux minutes et refais la même demande.
 - Ne touche jamais aux dossiers .classeur et .mizan ni aux fichiers AGENTS.md et CLAUDE.md.
 
 Chemins : toujours relatifs au dossier Classeur, séparés par « / » (ex. « Mathématiques/DL/Énoncés »). Chaîne vide = racine.
@@ -185,7 +187,9 @@ async function rpc(m, tok, ici) {
       const t = TOOLS.find((x) => x.name === m.params?.name);
       if (!t) throw Object.assign(new Error('Outil inconnu : ' + m.params?.name), { rpc: -32602 });
       try {
-        const out = await t.run(new Graph(tok), m.params.arguments || {}, ici);
+        const g = new Graph(tok);
+        if (t.annotations?.readOnlyHint === false && !(await voieLibre(g, ROOT))) return { content: [{ type: 'text', text: OCCUPE }] };
+        const out = await t.run(g, m.params.arguments || {}, ici);
         if (out?.contenu) return { content: out.contenu }; // pages d'un PDF, photo : texte et images
         return { content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out, null, 1) }], structuredContent: typeof out === 'string' ? undefined : out };
       } catch (e) {
@@ -213,7 +217,7 @@ class Graph {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
         const msg = data?.error?.message || r.statusText;
-        throw Object.assign(new Error(r.status === 404 ? 'Introuvable (vérifie le chemin)' : r.status === 409 ? 'Un élément porte déjà ce nom à cet endroit' : msg), { status: r.status, code: data?.error?.code });
+        throw Object.assign(new Error(r.status === 404 ? 'Introuvable (vérifie le chemin)' : r.status === 409 && (!data?.error?.code || data.error.code === 'nameAlreadyExists') ? 'Un élément porte déjà ce nom à cet endroit' : [409, 423].includes(r.status) ? 'Ce fichier est en cours d’écriture ailleurs : rien n’a été modifié. Refais la même demande dans deux minutes.' : msg), { status: r.status, code: data?.error?.code });
       }
       return data;
     }
@@ -421,9 +425,9 @@ async function uploadNew(g, target, buf, type) {
 async function uploadInto(g, id, buf, type, ifMatch) {
   const cond = ifMatch ? { 'If-Match': ifMatch } : {};
   if (buf.byteLength <= 4_000_000) {
-    return g.req('PUT', `/me/drive/items/${id}/content`, { body: buf, headers: { 'Content-Type': type || 'application/octet-stream', ...cond } });
+    return insister(() => g.req('PUT', `/me/drive/items/${id}/content`, { body: buf, headers: { 'Content-Type': type || 'application/octet-stream', ...cond } }));
   }
-  const s = await g.req('POST', `/me/drive/items/${id}/createUploadSession`, { body: { item: { '@microsoft.graph.conflictBehavior': 'replace' } }, headers: cond });
+  const s = await insister(() => g.req('POST', `/me/drive/items/${id}/createUploadSession`, { body: { item: { '@microsoft.graph.conflictBehavior': 'replace' } }, headers: cond }));
   return sendChunks(s.uploadUrl, buf);
 }
 
@@ -433,8 +437,8 @@ async function sendChunks(uploadUrl, buf) {
   try {
     for (let off = 0; off < buf.byteLength; off += CH) {
       const end = Math.min(off + CH, buf.byteLength);
-      const res = await fetch(uploadUrl, { method: 'PUT', body: buf.slice(off, end), headers: { 'Content-Range': `bytes ${off}-${end - 1}/${buf.byteLength}` } });
-      if (!res.ok && res.status !== 202) throw Object.assign(new Error('Envoi interrompu (' + res.status + ')'), { status: res.status === 409 ? 409 : res.status === 412 ? 412 : undefined });
+      const res = await insister(async () => { const r = await fetch(uploadUrl, { method: 'PUT', body: buf.slice(off, end), headers: { 'Content-Range': `bytes ${off}-${end - 1}/${buf.byteLength}` } });
+        if (!r.ok && r.status !== 202) throw Object.assign(new Error('Envoi interrompu (' + r.status + ')'), { status: [409, 412, 423].includes(r.status) ? r.status : undefined, code: r.status === 409 ? (await r.json().catch(() => null))?.error?.code : undefined }); return r; });
       if (end === buf.byteLength) it = await res.json();
     }
   } catch (e) {
