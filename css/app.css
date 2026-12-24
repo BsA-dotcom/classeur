@@ -540,6 +540,7 @@ body.viewing { overflow: hidden; }
 }
 .vzoom-val:hover { background: var(--hover); color: var(--text); }
 .vbody { flex: 1; min-height: 0; overflow: auto; position: relative; overscroll-behavior: contain; }
+.vbody:has(> .vpages) { touch-action: pan-x pan-y; }
 .vstate {
   min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 14px; padding: 24px; text-align: center; color: var(--muted);
@@ -582,6 +583,11 @@ body.viewing { overflow: hidden; }
   .vpages { padding: 6px 6px 40px; gap: 6px; }
   .vtitle span { display: none; }
   .vzoom-val { min-width: 46px; }
+}
+/* Téléphone : le titre d'abord. On zoome avec les doigts ; télécharger et imprimer restent dans « … ». */
+@media (max-width: 600px) {
+  .vbar [data-v=print], .vbar [data-v=download], .vbar [data-v=in], .vbar [data-v=out] { display: none; }
+  .viewer:not(.zoome) .vzoom { display: none; }
 }
 
 /* ---------- Import d'un dossier / .zip ---------- */

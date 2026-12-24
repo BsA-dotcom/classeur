@@ -56,7 +56,7 @@ export function showViewer(f, ctx) {
   el.innerHTML = `
     <header class="vbar">
       <button class="icon-btn" data-v="close" aria-label="Fermer">${I.left}</button>
-      <div class="vtitle"><b>${esc(f.name)}</b><span>${esc(ctx.place(f))} · ${fmtSize(f.size)}</span></div>
+      <div class="vtitle"><b>${esc(f.name.replace(/\.pdf$/i, ''))}</b><span>${esc(ctx.place(f))} · ${fmtSize(f.size)}</span></div>
       <div class="vzoom" hidden>
         <button class="icon-btn" data-v="out" aria-label="Dézoomer">${I.minus}</button>
         <button class="vzoom-val" data-v="fit" title="Ajuster à la largeur">100 %</button>
@@ -220,44 +220,47 @@ async function renderPdf(blob, body, el, alive, cleanup) {
       d.style.width = Math.floor(sz.w * s) + 'px';
       d.style.height = Math.floor(sz.h * s) + 'px';
     }
-    zoomVal.textContent = Math.round(zoom * 100) + ' %';
+    zoomVal.textContent = Math.round(zoom * 100) + ' %'; el.classList.toggle('zoome', Math.abs(zoom - 1) > .02);
   };
 
+  const jeter = (c) => { if (c) { c.width = 0; c.height = 0; c.remove(); } };
   const unrender = (n) => {
     const r = rendered.get(n);
     if (!r) return;
     r.task?.cancel();
-    r.canvas.width = 0; r.canvas.height = 0;
-    r.canvas.remove();
+    jeter(r.canvas); jeter(r.avant);
     rendered.delete(n);
   };
 
   const renderPage = async (n) => {
-    if (rendered.has(n) || !alive()) return;
+    const avant = rendered.get(n);
+    if ((avant && !avant.vieux) || !alive()) return;
     const canvas = document.createElement('canvas');
-    const entry = { canvas, task: null };
+    const entry = { canvas, task: null, avant: avant?.canvas.isConnected ? avant.canvas : avant?.avant || null }; // zoom : l'ancienne image reste, étirée, jusqu'à la nouvelle
+    avant?.task?.cancel();
     rendered.set(n, entry);
     try {
       const page = n === 1 ? first : await doc.getPage(n);
       const vp1 = page.getViewport({ scale: 1 });
       if (!sizes.has(n)) { sizes.set(n, { w: vp1.width, h: vp1.height }); layout(); }
       const s = scale();
-      const vp = page.getViewport({ scale: s * dpr });
+      const vp = page.getViewport({ scale: s * Math.min(dpr, Math.sqrt(12e6 / (vp1.width * vp1.height * s * s))) }); // 12 millions de points au plus par page : la mémoire du téléphone
       canvas.width = Math.floor(vp.width);
       canvas.height = Math.floor(vp.height);
       canvas.style.width = '100%';
       canvas.style.height = '100%';
       entry.task = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
       await entry.task.promise;
-      if (rendered.get(n) === entry) pages[n - 1].appendChild(canvas);
+      if (rendered.get(n) === entry) { pages[n - 1].appendChild(canvas); jeter(entry.avant); entry.avant = null; }
     } catch (e) {
       if (e?.name !== 'RenderingCancelledException') console.warn(e);
-      if (rendered.get(n) === entry) rendered.delete(n);
+      if (rendered.get(n) === entry) { if (entry.avant) rendered.set(n, { canvas: entry.avant, task: null, avant: null, vieux: true }); else rendered.delete(n); }
     }
-    // Limite mémoire : on libère les pages éloignées.
-    if (rendered.size > 10) {
-      const far = [...rendered.keys()].sort((a, b) => Math.abs(b - current) - Math.abs(a - current));
-      for (const k of far.slice(0, rendered.size - 10)) unrender(k);
+    // Limite mémoire : on libère les pages éloignées (dix pages, ou 60 millions de points quand on a zoomé).
+    let points = 0; for (const r of rendered.values()) points += r.canvas.width * r.canvas.height;
+    if (rendered.size > 10 || points > 60e6) for (const k of [...rendered.keys()].sort((a, b) => Math.abs(b - current) - Math.abs(a - current))) {
+      if ((rendered.size <= 10 && points <= 60e6) || rendered.size <= 2) break;
+      const r = rendered.get(k); points -= r.canvas.width * r.canvas.height; unrender(k);
     }
   };
 
@@ -297,12 +300,15 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   body.addEventListener('scroll', onScroll, { passive: true });
   cleanup.push(() => retenir(current));
 
-  const setZoom = (z) => {
-    const ratio = body.scrollTop / Math.max(1, body.scrollHeight);
-    zoom = Math.min(4, Math.max(0.5, z));
-    for (const k of [...rendered.keys()]) unrender(k);
+  // Le point de la page sous le doigt (ou au milieu de l'écran) y reste quand on zoome.
+  const ancre = (x, y) => { const p = pages.find((d) => y <= d.getBoundingClientRect().bottom + 6) || pages[pages.length - 1], b = p.getBoundingClientRect(); return { p, x, y, fx: (x - b.left) / b.width, fy: (y - b.top) / b.height }; };
+  const centre = () => { const r = body.getBoundingClientRect(); return ancre(r.left + r.width / 2, r.top + r.height / 2); };
+  const borne = (z) => Math.min(4, Math.max(0.5, z));
+  const setZoom = (z, a = centre(), vers = a) => {
+    zoom = borne(z);
+    for (const r of rendered.values()) r.vieux = true;
     layout();
-    body.scrollTop = ratio * body.scrollHeight;
+    const b = a.p.getBoundingClientRect(); body.scrollLeft += b.left + a.fx * b.width - vers.x; body.scrollTop += b.top + a.fy * b.height - vers.y;
     // Le zoom vide les pages : on redemande le rendu de celles qui sont à l'écran.
     pages.forEach((d) => { io.unobserve(d); io.observe(d); });
   };
@@ -319,6 +325,14 @@ async function renderPdf(blob, body, el, alive, cleanup) {
     setZoom(zoom * (ev.deltaY < 0 ? 1.1 : 1 / 1.1));
   };
   body.addEventListener('wheel', onWheel, { passive: false });
+  // Deux doigts : la page suit le geste, puis se redessine nette quand on lâche. Double toucher : agrandir à cet endroit, ou revenir.
+  let pince = null; const occupe = () => el.classList.contains('annote') || el.classList.contains('mz-extrait');
+  const deux = (ev) => { const [a, b] = ev.touches; return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, d: Math.max(20, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) }; };
+  body.addEventListener('touchstart', (ev) => { if (ev.touches.length !== 2 || occupe()) return; ev.preventDefault(); const m = deux(ev), r = wrap.getBoundingClientRect(); pince = { ...m, a: ancre(m.x, m.y), z: zoom, k: 1, vers: m }; wrap.style.transformOrigin = `${m.x - r.left}px ${m.y - r.top}px`; wrap.style.willChange = 'transform'; }, { passive: false });
+  body.addEventListener('touchmove', (ev) => { if (!pince || ev.touches.length !== 2) return; ev.preventDefault(); const m = deux(ev); pince.k = borne(pince.z * m.d / pince.d) / pince.z; pince.vers = m; wrap.style.transform = `translate(${m.x - pince.x}px, ${m.y - pince.y}px) scale(${pince.k})`; zoomVal.textContent = Math.round(pince.z * pince.k * 100) + ' %'; }, { passive: false });
+  const lacher = () => { if (!pince) return; const p = pince; pince = null; wrap.style.transform = wrap.style.transformOrigin = wrap.style.willChange = ''; const z = p.z * p.k; setZoom(Math.abs(z - 1) < .06 ? 1 : z, p.a, p.vers); };
+  body.addEventListener('touchend', lacher); body.addEventListener('touchcancel', lacher);
+  body.addEventListener('dblclick', (ev) => { if (occupe() || !ev.target.closest('.vpage')) return; setZoom(zoom > 1.05 ? 1 : 2.2, ancre(ev.clientX, ev.clientY)); });
 
   let rw = body.clientWidth;
   const ro = new ResizeObserver(() => {
@@ -328,6 +342,8 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   });
   ro.observe(body);
   cleanup.push(() => ro.disconnect());
+  // Dans Mizan (même adresse) : le travail lié à ce document, une carte à partir d'un extrait. Seul, Classeur n'affiche rien de plus.
+  try { if (window.parent !== window) window.parent.mizanVisionneuse?.({ el, body, pages, doc, chemin: [...(cur.ctx.dossier || []), cur.f.name].join('/'), page: () => current, cleanup }); } catch {}
 
   layout();
   if (reprise > 1) { const d = pages[reprise - 1]; if (d) { body.scrollTop = d.offsetTop - 8; requestAnimationFrame(() => { body.scrollTop = d.offsetTop - 8; }); } }
