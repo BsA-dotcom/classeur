@@ -1351,6 +1351,8 @@ function followPath(from, to) {
 
 // Renomme un dossier (matière, catégorie ou dossier quelconque). Pour une matière ou catégorie
 // prévue dont le dossier n'existe pas encore, seul le nom affiché change.
+/** Mizan garde des liens par chemin (feuilles rangées, énoncés, cours d'un chapitre) : ils suivent aussi un simple changement de nom. */
+const prevenirMizan = (de, vers, dossier) => { try { if (de.join('/') !== vers.join('/')) window.parent?.mizanClasseurDeplace?.(de.join('/'), vers.join('/'), dossier); } catch {} };
 async function renameAt(segs, what) {
   const old = segs[segs.length - 1];
   const v = await promptSheet({ title: `Renommer ${what}`, label: 'Nom', value: old, ok: 'Renommer' });
@@ -1365,7 +1367,7 @@ async function renameAt(segs, what) {
     if (id) await S.drive.rename(id, name);
     await S.meta.update((d) => { applyFolderChange(d.settings, segs, to); movePathInfos(d, segs, to); });
     S.cfg = buildCfg();
-    followPath(segs, to);
+    followPath(segs, to); prevenirMizan(segs, to, true);
   }, 'Renommé', 'Renommage…');
 }
 
@@ -1453,7 +1455,7 @@ async function moveItem(it, { vers = null, nom = null, annulable = true } = {}) 
     await S.meta.update((d) => { if (it.folder) applyFolderChange(d.settings, from, to); movePathInfos(d, from, to); });
     S.cfg = buildCfg();
     followPath(from, to);
-    try { window.parent?.mizanClasseurDeplace?.(from.join('/'), to.join('/'), !!it.folder); } catch {}
+    prevenirMizan(from, to, !!it.folder);
     await sync();
     });
     toast(`Déplacé dans « ${dest[dest.length - 1] || APP.rootFolder} »`, annulable ? { action: 'Annuler', onAction: () => moveItem(S.tree.items.get(it.id) || it, { vers: parent, nom: it.name, annulable: false }) } : {});
@@ -1784,6 +1786,7 @@ function openEdit(f) {
       } else if (name !== f.name) {
         await S.drive.rename(f.id, name);
       }
+      prevenirMizan([...oldDir, f.name], [...newDir, name], false);
       await saveFileMeta([f.id], st);
       closeSheet();
       await sync();
