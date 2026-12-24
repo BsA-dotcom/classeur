@@ -407,7 +407,7 @@ function setSyncUI(busy) {
   const ban = $('#banner');
   if (ban) {
     ban.innerHTML = !busy && S.error
-      ? `<div class="banner">${I.cloudOff}<span>${S.error.offline || !navigator.onLine ? 'Hors ligne : affichage de la dernière copie.' : esc(S.error.message)}</span><button class="btn small" data-act="retry">Réessayer</button></div>`
+      ? `<div class="banner">${I.cloudOff}<span>${S.error.code === 'relogin' ? 'Microsoft redemande ta connexion. Tes documents gardés ici restent lisibles.' : S.error.offline || !navigator.onLine ? 'Hors ligne : affichage de la dernière copie.' : esc(S.error.message)}</span><button class="btn small" data-act="${S.error.code === 'relogin' ? 'relogin' : 'retry'}">${S.error.code === 'relogin' ? 'Se reconnecter' : 'Réessayer'}</button></div>`
       : '';
   }
 }
@@ -955,6 +955,7 @@ async function onClick(e) {
       case 'fmenu': return f && folderMenu(f);
       case 'download': return f && download(f);
       case 'retry': return sync(true);
+      case 'relogin': return S.auth.login();
       case 'sort': S.sort = S.sort === 'date' ? 'name' : 'date'; LS.set('sort', S.sort); return renderView();
       case 'newfolder': return newFolder(route().segs || []);
       case 'smenu': { const s = subj(act.dataset.sid); return s && subjectMenu(s); }

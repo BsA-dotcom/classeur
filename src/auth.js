@@ -42,7 +42,8 @@ export async function createAuth() {
     try { localStorage.setItem(SESSION, localStorage.getItem('mizan.session')); localStorage.setItem(ACCOUNT, localStorage.getItem('mizan.account')); } catch {}
   }
   let account = null;
-  try { account = localStorage.getItem(SESSION) && JSON.parse(localStorage.getItem(ACCOUNT)); } catch {}
+  // Session finie : le compte reste connu, les documents gardés sur l'appareil s'ouvrent toujours ; seule la synchro attend la reconnexion.
+  try { account = JSON.parse(localStorage.getItem(ACCOUNT)); } catch {}
   let tok = null;      // { v, exp }
   let pending = null;  // renouvellement en cours
 
@@ -52,12 +53,17 @@ export async function createAuth() {
     tok = null;
   };
 
+  const aRefaire = () => Object.assign(new Error('Reconnecte-toi à OneDrive'), { status: 401, code: 'relogin', offline: true });
+  /** Dans Mizan, sa session plus récente sert d'abord : se reconnecter une fois suffit pour les deux. */
+  const reprendreMizan = (vieille) => { const s = integre && localStorage.getItem('mizan.session'); if (!s || s === vieille) return false; localStorage.setItem(SESSION, s); return true; };
+
   return {
     error,
     account: () => account,
+    aReconnecter: () => !!account && !localStorage.getItem(SESSION) && !(integre && localStorage.getItem('mizan.session')),
     login() {
       // La page Microsoft refuse de s'afficher dans un cadre : Mizan s'en charge (connexion partagée).
-      if (integre) { clear(); window.parent.mizanConnexionClasseur?.(); return; }
+      if (integre) { if (localStorage.getItem('mizan.session')) clear(); window.parent.mizanConnexionClasseur?.(); return; }
       sessionStorage.setItem(AFTER, location.hash.startsWith('#/connexion') ? '' : location.hash);
       const p = new URLSearchParams({ return: base });
       if (account?.username) p.set('login_hint', account.username);
@@ -71,6 +77,7 @@ export async function createAuth() {
     async token() {
       if (!account) throw Object.assign(new Error('Non connecté'), { status: 401 });
       if (tok && tok.exp - Date.now() > 5 * 60 * 1000) return tok.v;
+      if (!localStorage.getItem(SESSION) && !reprendreMizan('')) throw aRefaire();
       pending ||= (async () => {
         let r;
         try {
@@ -78,18 +85,18 @@ export async function createAuth() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ session: localStorage.getItem(SESSION) }), // la plus récente (autres onglets)
+            signal: AbortSignal.timeout?.(30e3), // jamais d'attente sans fin
           });
         } catch {
           throw Object.assign(new Error('Connexion impossible'), { offline: true });
         }
         const d = await r.json().catch(() => ({}));
         if (r.status === 401 && d.error === 'relogin') {
-          // Connexion retirée (mot de passe changé, accès révoqué…) : il faut se reconnecter.
-          clear();
-          location.reload();
-          throw Object.assign(new Error('Reconnexion nécessaire'), { status: 401 });
+          const vieille = localStorage.getItem(SESSION); localStorage.removeItem(SESSION); tok = null; // connexion retirée (mot de passe changé, accès révoqué…)
+          if (reprendreMizan(vieille)) { pending = null; return this.token(); }
+          throw aRefaire();
         }
-        if (!r.ok || !d.access_token) throw Object.assign(new Error('Serveur de connexion indisponible'), { status: r.status });
+        if (!r.ok || !d.access_token) throw Object.assign(new Error('Serveur de connexion indisponible'), { status: r.status, offline: true });
         if (d.session) localStorage.setItem(SESSION, d.session);
         tok = { v: d.access_token, exp: Date.now() + (d.expires_in || 3600) * 1000 };
         return tok.v;
