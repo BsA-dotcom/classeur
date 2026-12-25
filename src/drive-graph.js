@@ -230,7 +230,7 @@ export class GraphDrive {
     if (etag) headers['If-Match'] = etag;
     else q = '?@microsoft.graph.conflictBehavior=fail';
     const it = await this.req('PUT', this.pathUrl([this.root, ...segs]) + '/content' + q, {
-      body: new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), headers,
+      body: new Blob([JSON.stringify(data, null, data?.calques ? 0 : 1)], { type: 'application/json' }), headers,
     });
     return it.eTag;
   }

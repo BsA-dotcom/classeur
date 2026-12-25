@@ -274,9 +274,9 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   }, { root: body, rootMargin: '800px 0px' });
   pages.forEach((d) => io.observe(d));
   cleanup.push(() => io.disconnect());
-  // D01 · annotations (prototype, désactivé par défaut)
+  // D01 · annotations : actives d'office (Réglages › Annotations pour les retirer)
   let annot = null;
-  if (localStorage.getItem('classeur.annoter') === '1' && cur?.ctx?.drive) {
+  if (localStorage.getItem('classeur.annoter') !== '0' && cur?.ctx?.drive) {
     import('./annotations.js').then((m) => { if (alive()) annot = m.brancherAnnotations({ doc, pages, body, el, f: cur.f, drive: cur.ctx.drive, cleanup, dossier: cur.ctx.dossier || [], rafraichir: cur.ctx.rafraichir || (() => {}) }); }).catch((e) => console.warn(e));
   }
   // Reprendre à la page laissée (gardée par fichier, même après fermeture de l'app ou hors connexion)
@@ -326,13 +326,13 @@ async function renderPdf(blob, body, el, alive, cleanup) {
   };
   body.addEventListener('wheel', onWheel, { passive: false });
   // Deux doigts : la page suit le geste, puis se redessine nette quand on lâche. Double toucher : agrandir à cet endroit, ou revenir.
-  let pince = null; const occupe = () => el.classList.contains('annote') || el.classList.contains('mz-extrait');
+  let pince = null; const occupe = () => el.classList.contains('mz-extrait'); // en annotant, deux doigts déplacent et agrandissent aussi
   const deux = (ev) => { const [a, b] = ev.touches; return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, d: Math.max(20, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) }; };
   body.addEventListener('touchstart', (ev) => { if (ev.touches.length !== 2 || occupe()) return; ev.preventDefault(); const m = deux(ev), r = wrap.getBoundingClientRect(); pince = { ...m, a: ancre(m.x, m.y), z: zoom, k: 1, vers: m }; wrap.style.transformOrigin = `${m.x - r.left}px ${m.y - r.top}px`; wrap.style.willChange = 'transform'; }, { passive: false });
   body.addEventListener('touchmove', (ev) => { if (!pince || ev.touches.length !== 2) return; ev.preventDefault(); const m = deux(ev); pince.k = borne(pince.z * m.d / pince.d) / pince.z; pince.vers = m; wrap.style.transform = `translate(${m.x - pince.x}px, ${m.y - pince.y}px) scale(${pince.k})`; zoomVal.textContent = Math.round(pince.z * pince.k * 100) + ' %'; }, { passive: false });
   const lacher = () => { if (!pince) return; const p = pince; pince = null; wrap.style.transform = wrap.style.transformOrigin = wrap.style.willChange = ''; const z = p.z * p.k; setZoom(Math.abs(z - 1) < .06 ? 1 : z, p.a, p.vers); };
   body.addEventListener('touchend', lacher); body.addEventListener('touchcancel', lacher);
-  body.addEventListener('dblclick', (ev) => { if (occupe() || !ev.target.closest('.vpage')) return; setZoom(zoom > 1.05 ? 1 : 2.2, ancre(ev.clientX, ev.clientY)); });
+  body.addEventListener('dblclick', (ev) => { if (occupe() || el.classList.contains('annote') || !ev.target.closest('.vpage')) return; setZoom(zoom > 1.05 ? 1 : 2.2, ancre(ev.clientX, ev.clientY)); });
 
   let rw = body.clientWidth;
   const ro = new ResizeObserver(() => {

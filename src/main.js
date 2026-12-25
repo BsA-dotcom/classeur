@@ -201,6 +201,7 @@ window.classeurRetour = () => {
   const fermer = document.querySelector('.sheet-wrap [data-close], .popover [data-close]');
   if (fermer) { fermer.click(); return true; }
   if (document.querySelector('.sheet-wrap, .popover, .picker')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; }
+  if (document.querySelector('.viewer.annote')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; } // d'abord sortir des annotations
   if (pile.length > 1) { remplacer(pile[pile.length - 2]); return true; }
   const h = location.hash || '#/';
   if (h !== '#/' && h !== '#') { remplacer('#/'); return true; }
@@ -917,9 +918,9 @@ function viewSettings() {
       <div class="seg">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button data-set="theme" data-v="${v}" class="${theme === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     </section>
 
-    <section class="card pad"><h2 class="sec">Annotations (essai)</h2>
-      <p class="muted small">Prototype : stylo, surligneur, formes, texte dans le lecteur PDF. Les traits sont gardés à part ; le PDF original n’est jamais modifié.</p>
-      <div class="seg">${[['0', 'Désactivées'], ['1', 'Activées']].map(([v, l]) => `<button data-set="annoter" data-v="${v}" class="${(LS.get('annoter', '0') === v) ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <section class="card pad"><h2 class="sec">Annotations</h2>
+      <p class="muted small">Écrire sur un PDF avec le crayon du lecteur. Les traits sont gardés à part : l’original n’est jamais modifié. Chaque outil se règle en le touchant une deuxième fois.</p>
+      <div class="seg">${[['0', 'Désactivées'], ['1', 'Activées']].map(([v, l]) => `<button data-set="annoter" data-v="${v}" class="${(LS.get('annoter', '1') === v) ? 'on' : ''}">${l}</button>`).join('')}</div>
     </section>
 
     ${offlineSection()}
@@ -1079,7 +1080,7 @@ const uniq = (a) => a.filter((x, i) => a.findIndex((y) => sameName(x, y)) === i)
 async function onSetting(el) {
   const k = el.dataset.set;
   try {
-    if (k === 'annoter') { LS.set('annoter', el.dataset.v === '1' ? '1' : null); return render(); }
+    if (k === 'annoter') { LS.set('annoter', el.dataset.v === '1' ? null : '0'); return render(); }
     if (k === 'theme') { LS.set('theme', el.dataset.v === 'auto' ? null : el.dataset.v); applyTheme(); return render(); }
     if (k === 'sync') return attendre(el, 'Synchronisation…', () => sync(true));
     if (k === 'install' && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; return; }
