@@ -229,7 +229,14 @@ export function brancherAnnotations({ doc, pages, body, el, f, drive, cleanup, d
   // affichage des annotations existantes même hors mode annotation
   // annotations dont la page est indiscernable (pages identiques réorganisées) : jamais placées au hasard, gardées, signalées
   const signalerAmbigus = () => { const { ambigus, orphelins } = A.reattribuer(calques, empreintes); const n = ambigus.length + orphelins.length;
-    if (n) toast(`${n} annotation${n > 1 ? 's' : ''} conservée${n > 1 ? 's' : ''} mais non affichée${n > 1 ? 's' : ''} : ${ambigus.length ? 'pages identiques indiscernables' : 'page introuvable'} (rien n’est perdu ; « Versions » permet de revenir en arrière)`, { ms: 8000 }); };
+    if (n) toast(`${n > 1 ? `Les annotations de ${n} pages` : 'Les annotations d’une page'} n’ont pas retrouvé leur place. Elles sont gardées.`, { ms: 9000, action: 'Les replacer', onAction: placer }); };
+  /** Une page annotée à la fois : ses traits posés sur chaque page possible ; toucher la bonne suffit. */
+  async function placer() {
+    const { ambigus, orphelins } = A.reattribuer(calques, empreintes), c = [...ambigus, ...orphelins].find((x) => x.traits?.length); if (!c) return closeSheet();
+    const l = A.candidates(c, empreintes), s = openSheet(`<div class="sheet-head"><h3>Sur quelle page étaient ces traits ?</h3><button class="icon-btn" data-close aria-label="Plus tard">${I.x}</button></div><div class="va-pages">${l.map((i) => `<button type="button" data-i="${i}"><span class="va-vue"></span><b>Page ${i + 1}</b></button>`).join('')}</div>`, { wide: true });
+    s.querySelector('.va-pages').onclick = (e) => { const b = e.target.closest('[data-i]'); if (!b) return; const i = Number(b.dataset.i); calques = A.replacer(calques, c, empreintes, i); hist.delete(i); planifierEnvoi(); toutDessiner(); closeSheet(); pages[i].scrollIntoView({ block: 'center' }); const r = A.reattribuer(calques, empreintes), reste = [...r.ambigus, ...r.orphelins].filter((x) => x.traits?.length).length; if (reste) setTimeout(placer, 400); else toast('Tout a retrouvé sa place'); };
+    for (const b of s.querySelectorAll('[data-i]')) { const p = await doc.getPage(Number(b.dataset.i) + 1); if (!b.isConnected) return; const v0 = p.getViewport({ scale: 1 }), v = p.getViewport({ scale: 260 / v0.width }), cv = document.createElement('canvas'), r = v0.height / v0.width, g = document.createElementNS(NS, 'svg'); cv.width = Math.round(v.width); cv.height = Math.round(v.height); g.setAttribute('viewBox', `0 0 1 ${r}`); g.setAttribute('preserveAspectRatio', 'none'); for (const t of c.traits) g.appendChild(forme(t, r)); b.querySelector('.va-vue').append(cv, g); await p.render({ canvasContext: cv.getContext('2d'), viewport: v }).promise.catch(() => {}); }
+  }
   (async () => { await charger(); if (!calques.length) return; empreintes = await calculerEmpreintes(); toutDessiner(); signalerAmbigus(); })();
   return { redessiner: toutDessiner };
 }

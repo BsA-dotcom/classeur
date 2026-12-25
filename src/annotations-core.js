@@ -61,6 +61,14 @@ export function reattribuer(calques, pages) {
   return { parPage, orphelins, ambigus };
 }
 
+/** Pages où un calque sans place pourrait aller : celles qui lui ressemblent exactement, sinon toutes. */
+export const candidates = (calque, pages) => { const l = pages.map((e, i) => [e, i]).filter(([e]) => e === calque.empreinte).map(([, i]) => i); return l.length ? l : pages.map((_, i) => i); };
+/** Hamza montre la bonne page : le calque y va ; s'il y en avait déjà un, leurs traits se rejoignent. Rien n'est perdu. */
+export function replacer(calques, calque, pages, i) {
+  const la = reattribuer(calques.filter((c) => c !== calque), pages).parPage.get(i), pose = { empreinte: pages[i], rang: rangDe(pages, i), voisins: voisinsDe(pages, i) };
+  if (!la) return calques.map((c) => (c === calque ? { ...c, ...pose } : c)); const ids = new Set(la.traits.map((t) => t.id)); return calques.filter((c) => c !== calque).map((c) => (c === la ? { ...c, ...pose, traits: [...c.traits, ...calque.traits.filter((t) => !ids.has(t.id))], supprimes: (c.supprimes || []).filter((x) => !calque.traits.some((t) => t.id === x)) } : c));
+}
+
 /** Voisins d'une page (empreintes avant / après), mémorisés dans le calque pour départager des pages identiques. */
 export const voisinsDe = (pages, i) => [pages[i - 1] ?? null, pages[i + 1] ?? null];
 
