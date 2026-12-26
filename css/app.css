@@ -581,7 +581,7 @@ body.viewing { overflow: hidden; }
 .vnote { padding: 2px 4px; line-height: 1.55; }
 @media (max-width: 860px) {
   .vpages { padding: 6px 6px 40px; gap: 6px; }
-  .vtitle span { display: none; }
+  .vtitle span { display: none; } .vtitle b { white-space: normal; font-size: 13.5px; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .vzoom-val { min-width: 46px; }
 }
 /* Téléphone : le titre d'abord. On zoome avec les doigts ; télécharger et imprimer restent dans « … ». */
