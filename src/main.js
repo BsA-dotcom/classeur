@@ -1194,7 +1194,11 @@ async function imprimer(f) {
   } catch (e) { toast(e.message, { error: true }); }
 }
 
+/** Dans Mizan : la page qu'on lit, si ce PDF est ouvert (Mizan sait la retirer sans toucher aux autres). */
+function pageLue(f) { try { const m = window.parent !== window && viewerFileId() === f.id && /\.pdf$/i.test(f.name) && window.parent.mizanPage; return m && m.total() > 1 ? { n: m.page(), retirer: (n) => m.retirer(n, async () => { await sync(); closeViewer(); openViewerFor(f.id); }) } : null; } catch { return null; } }
+
 function fileMenu(f) {
+  const lue = pageLue(f);
   const s = openSheet(`
     <div class="sheet-head"><div class="menu-title">${thumb(f, 'small')}<div><h3>${esc(f.name)}</h3>
       <p class="muted small">${esc(placeLabel(f))} · ${fmtSize(f.size)}</p></div></div>
@@ -1208,6 +1212,7 @@ function fileMenu(f) {
       <button data-m="link">${I.link}<span>Copier le lien OneDrive</span></button>
       <button data-m="edit">${I.edit}<span>Renommer, classer, infos</span></button>
       <button data-m="move">${I.folder}<span>Déplacer vers un dossier…</span></button>
+      ${lue ? `<button data-m="page">${I.minus}<span>Retirer la page ${lue.n}</span></button>` : ''}
       <button data-m="delete" class="danger">${I.trash}<span>Supprimer</span></button>
     </div>`);
   hydrateThumbs(s);
@@ -1216,6 +1221,7 @@ function fileMenu(f) {
     if (!m) return;
     if (m === 'open') { closeSheet(); setTimeout(() => openFile(f), 50); }
     if (m === 'onedrive') { closeSheet(); window.open(f.webUrl, '_blank', 'noopener'); }
+    if (m === 'page') { closeSheet(); return lue.retirer(lue.n); }
     if (m === 'download') { closeSheet(); download(f); }
     if (m === 'print') { closeSheet(); imprimer(f); }
     if (m === 'link') {
