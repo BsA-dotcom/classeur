@@ -189,19 +189,22 @@ export const INTEGRE = (() => { try { return window.top !== window && !!window.p
 // Pile des pages parcourues dans ce cadre : le geste Retour remonte d'abord ici, puis rend la main à Mizan.
 const pile = (() => { try { return JSON.parse(sessionStorage.getItem('classeur.pile')) || []; } catch { return []; } })();
 window.addEventListener('hashchange', () => {
-  const h = location.hash || '#/';
+  const h = location.hash || '#/'; if (h.startsWith('#/p/')) return; // un lien venu de Mizan n'est pas une page : il mène à une page
   if (pile.length > 1 && pile[pile.length - 2] === h) pile.pop(); else if (pile[pile.length - 1] !== h) pile.push(h);
   try { sessionStorage.setItem('classeur.pile', JSON.stringify(pile.slice(-60))); } catch {}
 });
 /** Appelé par Mizan au geste Retour : true si Classeur l'a traité (fenêtre fermée, visionneuse, dossier parent). */
 // Adresse complète : appelé depuis Mizan, un « #/… » seul serait lu par rapport à l'adresse de Mizan.
 const remplacer = (h) => location.replace(new URL(h, location.href).href);
-window.classeurRetour = () => {
+// La page où un lien de Mizan nous a menés : de là, Retour ramène dans Mizan, exactement où l'on était. Gardé dans la session : Classeur se recharge une fois au premier affichage.
+const VENU = 'classeur.venu', venuDe = () => { try { return sessionStorage.getItem(VENU) || ''; } catch { return ''; } }, venirDe = (h) => { try { if (h) sessionStorage.setItem(VENU, h); else sessionStorage.removeItem(VENU); } catch {} };
+window.classeurRetour = (direct) => {
   // fenêtre ou menu ouvert : on le ferme comme son bouton (aucune entrée d'historique dans Mizan)
   const fermer = document.querySelector('.sheet-wrap [data-close], .popover [data-close]');
   if (fermer) { fermer.click(); return true; }
   if (document.querySelector('.sheet-wrap, .popover, .picker')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; }
   if (document.querySelector('.viewer.annote')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; } // d'abord sortir des annotations
+  if (direct && venuDe() && location.hash === venuDe()) { venirDe(''); return false; }
   if (pile.length > 1) { remplacer(pile[pile.length - 2]); return true; }
   const h = location.hash || '#/';
   if (h !== '#/' && h !== '#') { remplacer('#/'); return true; }
@@ -215,7 +218,7 @@ if (INTEGRE) window.addEventListener('click', (e) => {
   if (a && !a.target) { e.preventDefault(); remplacer(a.getAttribute('href')); }
 });
 async function boot() {
-  if (INTEGRE) { document.documentElement.classList.add('integre'); if (!pile.length) pile.push(location.hash || '#/'); }
+  if (INTEGRE) { document.documentElement.classList.add('integre'); if (!pile.length && !location.hash.startsWith('#/p/')) pile.push(location.hash || '#/'); }
   applyTheme();
   registerSW();
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvt = e; });
@@ -436,7 +439,7 @@ function render() {
     let it = null; for (const [id, x] of S.tree.items) if (cle(S.tree.path(id)) === voulu) { it = { ...x, id }; break; }
     if (it && !it.folder) {
       if (r.page > 0) { try { const t = JSON.parse(localStorage.getItem('classeur.pages')) || {}; t[it.id] = { p: r.page, t: Date.now() }; localStorage.setItem('classeur.pages', JSON.stringify(t)); } catch {} }
-      return remplacer('#/f/' + encodeURIComponent(it.id));
+      const h = '#/f/' + encodeURIComponent(it.id); venirDe(h); return remplacer(h);
     }
     // dossier (ou fichier introuvable : son dossier existant le plus proche)
     let segs = it ? r.segs : r.segs.slice(0, -1);
@@ -662,6 +665,15 @@ function crumbs(segs) {
 // ======================================================================
 // Vues
 // ======================================================================
+// Dans Mizan : la même recherche que « + », jusque dans les pages. Les réponses d'abord, les fichiers ensuite. Seul, Classeur ne montre que ses fichiers.
+let trouve = { q: '', l: [] };
+function pagesTrouvees(q) {
+  const M = window.parent !== window && window.parent.mizanChercher; if (!M || !q.trim()) return '<div id="pages-trouvees"></div>';
+  if (trouve.q !== q) { trouve = { q, l: trouve.l }; M(q).then((l) => { if (trouve.q !== q) return; trouve.l = l; const z = $('#pages-trouvees'); if (z) z.outerHTML = pagesHtml(l); document.body.classList.toggle('pages-la', !!l.length); }).catch(() => {}); }
+  return pagesHtml(trouve.l);
+}
+const pagesHtml = (l) => `<div id="pages-trouvees">${l.map((x, i) => `<button type="button" class="ptrouve" data-trouve="${i}" ${x.c ? `style="--c:${esc(x.c)}"` : ''}><i></i><span><b>${esc(x.t)}</b><small>${x.s || esc(x.brut)}</small></span>${I.right}</button>`).join('')}</div>`;
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-trouve]'); if (b) { e.preventDefault(); window.parent.mizanOuvrir?.(+b.dataset.trouve); } });
 // Résultats de la recherche intelligente : ce qu'elle a compris, puis les fichiers.
 function smartResults(files, q) {
   const S2 = S.cfg.subjects;
@@ -677,14 +689,14 @@ function smartResults(files, q) {
   });
   const sugg = suggest(q, { subjects: S2, years: S.cfg.years, lycees: S.cfg.lycees, concours: idx.concours.map((o) => o.v), themes: idx.theme.map((o) => o.v) });
   const suggHtml = sugg.length ? `<div class="understood sugg"><span>Compléter :</span>${sugg.map((x) => `<button type="button" class="uchip link" data-sqset="${esc(x.q)}" title="${esc(x.kind)}">${esc(x.label)}</button>`).join('')}</div>` : '';
-  if (r.empty) return { count: 0, html: suggHtml };
+  if (r.empty) return { count: 0, html: pagesTrouvees(q) + suggHtml };
   const row = (f) => fileRow(f, { place: true, hl: r.terms, opened: r.flags.opened ? openedAt(f.id) : 0 });
   const chip = (g) => `<span class="uchip${g.known ? '' : ' off'}${g.neg ? ' neg' : ''}" title="${esc(g.known ? `Tu as écrit « ${g.text} »` : `Rien ne correspond à « ${g.text} » : ignoré`)}">${g.subj ? `<i class="dot" ${tint(g.subj)}></i>` : ''}${esc(g.label)}</span>`;
   const chips = r.groups.map(chip).join('')
     + (r.flags.keyboard ? '<span class="uchip kb" title="Fautes de clavier corrigées (AZERTY / QWERTY, touches doublées)">Clavier corrigé</span>' : '')
     + (r.flags.opened ? '<span class="uchip">Fichiers ouverts</span>' : '')
     + (r.flags.recent ? '<span class="uchip">Plus récents d’abord</span>' : r.flags.old ? '<span class="uchip">Plus anciens d’abord</span>' : '');
-  let html = `<div class="understood"><span>Compris :</span>${chips}</div>${suggHtml}`;
+  let html = `${pagesTrouvees(q)}<div class="understood"><span>Compris :</span>${chips}</div>${suggHtml}`;
   // Affiner : matières et catégories présentes dans les résultats (un toucher les ajoute à la recherche).
   if (r.results.length > 6) {
     const cnt = (key) => { const m = new Map(); for (const f of r.results) { const k = key(f); if (k) m.set(k, (m.get(k) || 0) + 1); } return [...m].sort((a, b) => b[1] - a[1]); };
@@ -875,7 +887,7 @@ function viewSearch() {
   }
   return `
     <div class="page-head"><div><h1>Recherche</h1>
-      <p class="muted">${active ? plural(count, 'résultat', 'résultats') : 'Cherche dans tout ton Classeur.'}</p></div></div>
+      <p class="muted">${active ? plural(count, 'fichier', 'fichiers') : 'Cherche dans tout ton Classeur.'}</p></div></div>
     ${filterBar('', 'all')}
     ${body}`;
 }
