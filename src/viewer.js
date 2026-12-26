@@ -1,5 +1,5 @@
 import { esc, extOf, fmtSize, kindLabel, kindOf } from './util.js';
-import { I, sheetOpen } from './ui.js';
+import { I, sheetOpen, plein } from './ui.js';
 import { OFFICE } from './offline.js';
 
 // Visionneuse intégrée : les fichiers s'ouvrent dans Classeur, sans passer par OneDrive.
@@ -42,14 +42,14 @@ export function closeViewer() {
   cur = null;
   for (const fn of c.cleanup) { try { fn(); } catch {} }
   c.el.remove();
-  document.body.classList.remove('viewing');
+  document.body.classList.remove('viewing'); plein('lecture', false);
 }
 
 /**
  * ctx : { drive, offline, place(f), onMenu(f), onDownload(f), onClose() }
  */
 export function showViewer(f, ctx) {
-  closeViewer();
+  closeViewer(); plein('lecture', true);
   const e = extOf(f.name);
   const el = document.createElement('div');
   el.className = 'viewer';

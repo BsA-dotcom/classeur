@@ -5,7 +5,7 @@ import { Meta } from './meta.js';
 import { createAuth } from './auth.js';
 import { GraphDrive } from './drive-graph.js';
 import { DemoDrive } from './drive-demo.js';
-import { I, toast, openSheet, closeSheet, sheetOpen, confirmSheet, promptSheet, choose } from './ui.js';
+import { I, toast, openSheet, closeSheet, sheetOpen, confirmSheet, promptSheet, choose, plein } from './ui.js';
 import { attendre, enFond, echange } from './attente.js';
 import { showViewer, closeViewer, viewerOpen, viewerFileId } from './viewer.js';
 import { initImport, openImport, readZip, readDropped, fromDirInput, isZip } from './import.js';
@@ -187,6 +187,7 @@ const hrefFor = (segs) => '#/b/' + segs.map(encodeURIComponent).join('/');
 // Dans Mizan (même adresse, cadre) : Mizan gère le geste Retour, la connexion et l'apparence.
 export const INTEGRE = (() => { try { return window.top !== window && !!window.parent.mizanEspaceClasseur; } catch { return false; } })();
 // Pile des pages parcourues dans ce cadre : le geste Retour remonte d'abord ici, puis rend la main à Mizan.
+if (INTEGRE) { plein('lecture', false); plein('feuille', false); } // rechargé : rien d'ouvert, la barre de Mizan revient
 const pile = (() => { try { return JSON.parse(sessionStorage.getItem('classeur.pile')) || []; } catch { return []; } })();
 window.addEventListener('hashchange', () => {
   const h = location.hash || '#/'; if (h.startsWith('#/p/')) return; // un lien venu de Mizan n'est pas une page : il mène à une page
@@ -298,6 +299,7 @@ function sync(full = false) {
     } finally {
       S.syncing = null;
       setSyncUI(false);
+      if (INTEGRE && S.renderedVersion !== undefined && S.renderedVersion !== S.tree.version) M_('mizanArbreChange');
       if (full || hadError !== !!S.error || S.renderedVersion !== S.tree.version) render();
     }
   });
@@ -478,7 +480,7 @@ function renderView(r = route(), keepBox = false) {
   const html = r.name === 'browse' ? viewBrowse(r.segs)
     : r.name === 'recent' ? viewRecent()
     : r.name === 'search' ? viewSearch()
-    : r.name === 'settings' ? viewSettings()
+    : r.name === 'settings' ? (INTEGRE ? teteUn('Réglages des fichiers', '#/').replace(/<button[\s\S]*?<\/button>/, '') + viewSettings().replace(/<div class="page-head">[\s\S]*?<\/div>\s*<\/div>/, '') : viewSettings())
     : viewHome();
   if (keepBox) patchView(v, html); else v.innerHTML = html;
   hydrateThumbs(v);
@@ -542,6 +544,8 @@ function hlName(name, terms) {
 function fileRow(f, { place = false, badgePart = false, opened = 0, hl = null } = {}) {
   const m = fmeta(f);
   const c = info(f);
+  if (INTEGRE) { const dit = M_('mizanDocument', S.tree.path(f.id).join('/')) || '', p = pageLueDe(f.id), s = [place ? placeLabel(f) : '', badgePart && c.part ? (c.part === 'corriges' ? 'Corrigé' : 'Énoncé') : '', m.concours, m.session, dit, p > 1 ? `page ${p}` : '', dit || p > 1 ? '' : fmtDate(f.ctime)].filter(Boolean).join(' · '), sc = c.subject && subj(c.subject);
+    return `<div class="u-d"><button type="button" class="u-r" data-open="${f.id}"><span class="u-i"${sc ? ` style="--c:${M_('mizanMatiere', sc.name)?.c || subjectColor(sc)}"` : ''}>${/\.(?:png|jpe?g|webp|heic)$/i.test(f.name) ? I.camera : icPdf}</span><span class="u-t"><b>${hlName(f.name.replace(/\.pdf$/i, ''), hl)}</b><small>${S.offline?.has(f) ? '✓ ' : ''}${esc(s)}</small></span></button><button class="u-plus" data-act="menu" data-id="${f.id}" aria-label="Autres choix">···</button></div>`; }
   const bits = [
     place ? placeLabel(f) : null,
     m.concours, m.session, m.lycee, m.year, opened ? 'ouvert ' + fmtOpened(opened) : fmtDate(f.ctime), fmtSize(f.size),
@@ -565,6 +569,7 @@ function fmtOpened(t) {
 }
 
 function folderRow(it, segs) {
+  if (INTEGRE) return `<div class="u-d">${ligneUn({ href: hrefFor([...segs, it.name]), ic: I.folder, t: it.name, s: plural(S.tree.filesUnder([...segs, it.name]).length, 'fichier', 'fichiers') })}<button class="u-plus" data-act="fmenu" data-id="${it.id}" aria-label="Actions du dossier">···</button></div>`;
   const n = S.tree.filesUnder([...segs, it.name]).length;
   return `<div class="row folder">
     <a class="row-link" href="${hrefFor([...segs, it.name])}">
@@ -628,7 +633,7 @@ function smartBox(segs) {
   const q = segs === 'all' ? S.search.q : Array.isArray(segs) && S.scope?.key === segs.join('/') ? S.scope.q : '';
   const where = Array.isArray(segs) && segs.length ? `dans ${segs[segs.length - 1]}` : 'partout';
   return `<label class="smartbox${q ? ' on' : ''}">
-    ${I.spark}<input id="sq" type="search" value="${esc(q)}" placeholder="Recherche intelligente ${esc(where)}…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>`;
+    ${INTEGRE ? I.search : I.spark}<input id="sq" type="search" value="${esc(q)}" placeholder="${INTEGRE ? (where === 'partout' ? 'Chercher dans tes documents' : `Chercher dans ${esc(M_('mizanMatiere', segs.at(-1))?.nom || segs.at(-1))}`) : `Recherche intelligente ${esc(where)}…`}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>`;
 }
 const scopeQ = (segs) => (S.scope?.key === segs.join('/') ? S.scope.q.trim() : '');
 
@@ -721,6 +726,7 @@ function smartResults(files, q) {
 }
 
 function viewHome() {
+  if (INTEGRE) return accueilUn();
   const files = vis(S.tree.files());
   const total = files.reduce((a, f) => a + f.size, 0);
   const cards = S.cfg.subjects.filter(shown).map((s) => {
@@ -757,6 +763,7 @@ function viewHome() {
 }
 
 function viewSubject(s) {
+  if (INTEGRE) return matiereUn(s);
   const all = vis(S.tree.filesUnder([s.name]));
   const size = all.reduce((a, f) => a + f.size, 0);
   const cnt = {};
@@ -804,7 +811,7 @@ function viewBrowse(segs) {
   if (!segs.length) return viewHome();
   const cls = classify(segs);
   const s = cls.subject && subj(cls.subject);
-  if (s && segs.length === 1 && !s.auto) return viewSubject(s);
+  if (s && segs.length === 1 && (!s.auto || (INTEGRE && M_('mizanMatiere', s.name)))) return viewSubject(s);
 
   const c = cls.category && cat(cls.category, cls.subject);
   const atCat = c && !cls.part && !cls.sub.length;
@@ -839,6 +846,7 @@ function viewBrowse(segs) {
     files = vis(kids.filter((it) => !it.folder));
   }
 
+  if (INTEGRE) { const q1 = scopeQ(segs); return teteUn(segs.at(-1), hrefFor(segs.slice(0, -1)).replace(/^#\/b\/$/, '#/'), s) + `<div class="filters">${smartBox(segs)}</div>${tabs}` + (q1 ? smartResults(vis(S.tree.filesUnder(segs)), q1).html : folders.length || files.length ? `<div class="list">${folders.map((it) => folderRow(it, segs)).join('')}${sortFiles(files).map((f) => fileRow(f, { badgePart: atCat })).join('')}</div>` : '<p class="u-rien">Rien ici.</p>'); }
   const sortBtn = `<button class="btn small ghost" data-act="sort">${I.sort}<span>${S.sort === 'date' ? 'Par date' : 'Par nom'}</span></button>`;
   const sq = scopeQ(segs);
   const body = sq ? smartResults(vis(S.tree.filesUnder(segs)), sq).html
@@ -860,12 +868,52 @@ function viewBrowse(segs) {
 }
 
 function viewRecent() {
+  if (INTEGRE) return teteUn('Derniers ajouts', '#/') + `<div class="list">${vis(S.tree.files()).sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 60).map((f) => fileRow(f, { place: true })).join('')}</div>`;
   const files = vis(S.tree.files()).sort((a, b) => (b.ctime || '').localeCompare(a.ctime || '')).slice(0, 150);
   return `
     <div class="page-head"><div><h1>Récents</h1><p class="muted">Les derniers fichiers ajoutés</p></div></div>
     ${filterBar()}
     ${files.length ? `<div class="list">${files.map((f) => fileRow(f, { place: true })).join('')}</div>` : empty('Aucun fichier', 'Les fichiers que tu ajoutes apparaîtront ici.')}`;
 }
+
+// ---------- dans Mizan : une page de Mizan comme les autres (Hamza, 26/12/2026 : « comme s'il ne faisait qu'un ») ----------
+const M_ = (f, ...a) => { try { return window.parent[f]?.(...a) ?? null; } catch { return null; } };
+/** Le même titre, à la même place, que partout dans Mizan ; ce qui sert rarement est derrière « ··· ». */
+const teteUn = (titre, haut = '', s = null) => `<div class="u-tete">${haut ? `<a class="u-haut" href="${haut}" aria-label="Dossier parent">${I.left}</a>` : ''}<h1>${s ? `<i class="dot" style="--c:${M_('mizanMatiere', s.name)?.c || subjectColor(s)}"></i>` : ''}${esc(titre)}</h1><button type="button" class="u-plus" data-act="un" aria-label="Autres choix">···</button></div>`;
+const ligneUn = ({ href = '', attr = '', c = '', ic = '', t, s = '' }) => `<${href ? `a href="${href}"` : `button type="button" ${attr}`} class="u-r"><span class="u-i"${c ? ` style="--c:${c}"` : ''}>${ic || '<i></i>'}</span><span class="u-t"><b>${esc(t)}</b>${s ? `<small>${esc(s)}</small>` : ''}</span></${href ? 'a' : 'button'}>`;
+const parChemin = (chemin) => { const v = String(chemin || '').split('/').map(norm).join('/'); for (const [id, x] of S.tree.items) if (!x.folder && S.tree.path(id).map(norm).join('/') === v) return id; return ''; };
+const pageLueDe = (id) => { try { return JSON.parse(localStorage.getItem('classeur.pages'))?.[id]?.p || 0; } catch { return 0; } };
+function accueilUn() {
+  const q = S.cfg.subjects.filter(shown), reste = S.tree.children(S.tree.rootId).filter((it) => it.folder && !S.cfg.subjects.some((s) => sameName(s.name, it.name))), seuls = vis(S.tree.children(S.tree.rootId).filter((it) => !it.folder)), lus = openedFiles().slice(0, 3);
+  const mats = q.map((s) => ({ s, m: M_('mizanMatiere', s.name), n: vis(S.tree.filesUnder([s.name])).length })).filter((x) => x.n || x.m?.vit).sort((a, b) => (a.m?.rang ?? 99) - (b.m?.rang ?? 99) || b.n - a.n).filter((x, i, l) => !x.m || l.findIndex((y) => y.m?.rang === x.m.rang) === i || x.n); // « Maths » et « Mathématiques » : une seule ligne, celle qui a des fichiers
+  return teteUn('Classeur') + `<div class="filters">${smartBox('all')}</div>
+    ${lus.length ? `<section><h2 class="u-k">Reprendre</h2>${lus.map(({ f, t }) => ligneUn({ attr: `data-open="${f.id}"`, ic: I.open && icPdf, c: info(f).subject ? subjectColor(subj(info(f).subject)) : '', t: f.name.replace(/\.pdf$/i, ''), s: [pageLueDe(f.id) > 1 ? `page ${pageLueDe(f.id)}` : '', fmtOpened(t)].filter(Boolean).join(', ') })).join('')}</section>` : ''}
+    <section><h2 class="u-k">Matières</h2>${mats.map(({ s, m }) => ligneUn({ href: hrefFor([s.name]), c: m?.c || subjectColor(s), t: m?.nom || s.name, s: m?.dit || '' })).join('') || '<p class="u-rien">Vide pour l’instant.</p>'}</section>
+    ${reste.length || seuls.length ? `<section><h2 class="u-k">Autres dossiers</h2>${reste.map((it) => ligneUn({ href: hrefFor([it.name]), ic: I.folder, t: it.name })).join('')}${sortFiles(seuls).map((f) => fileRow(f)).join('')}</section>` : ''}`;
+}
+const icPdf = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.500a1 1 0 0 1 1-1z"/><path d="M14 3.500V8h4M8.500 12.500h7M8.500 16h5"/></svg>';
+function matiereUn(s) {
+  const m = M_('mizanMatiere', s.name), tous = vis(S.tree.filesUnder([s.name])), sid = S.tree.idAt([s.name]), q = scopeQ([s.name]), n = {}; for (const f of tous) { const c = info(f); if (c.category) { n[c.category] = (n[c.category] || 0) + 1; if (c.part) n[c.category + '|' + c.part] = (n[c.category + '|' + c.part] || 0) + 1; } }
+  const la = (m?.chapitres || []).map((c) => ({ ...c, id: parChemin(c.doc) })).filter((c, i, l) => c.id && l.findIndex((x) => x.id === c.id) === i), libres = sid ? S.tree.children(sid).filter((it) => it.folder && !cats(s.id).some((c) => sameName(c.name, it.name))).sort((a, b) => cmpName(a.name, b.name)) : [], seuls = sid ? vis(S.tree.children(sid).filter((it) => !it.folder)) : [];
+  const doss = `${cats(s.id).filter((c) => n[c.id]).map((c) => { const e = n[c.id + '|enonces'] || 0, k = n[c.id + '|corriges'] || 0; return ligneUn({ href: hrefFor([s.name, c.name]), ic: I.folder, t: c.name, s: e && k ? `${plural(e, 'énoncé', 'énoncés')}, ${plural(k, 'corrigé', 'corrigés')}` : plural(n[c.id], 'fichier', 'fichiers') }); }).join('')}${libres.map((it) => ligneUn({ href: hrefFor([s.name, it.name]), ic: I.folder, t: it.name, s: plural(S.tree.filesUnder([s.name, it.name]).length, 'fichier', 'fichiers') })).join('')}${sortFiles(seuls).map((f) => fileRow(f)).join('')}`;
+  return teteUn(m?.nom || s.name, '#/', s) + `<div class="filters">${smartBox([s.name])}</div>` + (q ? smartResults(tous, q).html : `
+    ${la.length || m?.travaux?.length ? `<section><h2 class="u-k">En ce moment</h2>${la.map((c) => ligneUn({ attr: `data-open="${c.id}"`, ic: icPdf, c: m.c, t: c.t, s: pageLueDe(c.id) > 1 ? `Le cours, page ${pageLueDe(c.id)}` : 'Le cours' })).join('')}${(m?.travaux || []).map((w) => ligneUn({ attr: `data-travail="${esc(w.cle)}"`, ic: I.edit, c: m.c, t: w.nom, s: w.quand })).join('')}</section>` : ''}
+    ${doss ? `<section><h2 class="u-k">Dossiers</h2>${doss}</section>` : '<p class="u-rien">Aucun document. « + » range le premier.</p>'}`);
+}
+/** Ce qui sert rarement, au même endroit partout. */
+function menuUn() {
+  const r = route(), segs = r.segs || [], ici = r.name === 'browse', F = S.filters, an = S.cfg.years.length > 1, fid = ici && S.tree.idAt(segs), ce = fid && S.tree.get(fid);
+  const el = openSheet(`<div class="sheet-head"><h3>${esc(ici ? segs.at(-1) : 'Classeur')}</h3><button class="icon-btn" data-close aria-label="Fermer">${I.x}</button></div><div class="menu">
+    <button data-m="importer">${I.upload}<span>Importer des fichiers</span></button><button data-m="dossier">${I.folderPlus}<span>Nouveau dossier</span></button>${ici ? `<button data-m="trier">${I.sort}<span>${S.sort === 'date' ? 'Trier par nom' : 'Trier par date'}</span></button>` : ''}${an ? `<button data-m="annee">${I.filter}<span>${F.year ? `Année ${esc(F.year)}` : 'Toutes les années'}</span></button>` : ''}
+    ${ce ? `${offlineBtn(fid)}<button data-m="ce">${I.edit}<span>Renommer ou supprimer</span></button>` : ''}<button data-m="ajouts">${I.clock}<span>Derniers ajouts</span></button><button data-m="reglages">${I.gear}<span>Réglages des fichiers</span></button></div>`);
+  el.addEventListener('click', async (e) => { const b = e.target.closest('[data-m]'); if (!b) return; const m = b.dataset.m; if (m === 'annee') { const y = await choose({ title: 'Quelle année ?', value: F.year || '', options: [{ v: '', l: 'Toutes' }, ...S.cfg.years.map((x) => ({ v: x, l: x }))] }); if (y !== null && y !== undefined) { S.filters.year = y; closeSheet(); renderView(); } return; } closeSheet();
+    if (m === 'offline') return toggleOffline(fid); if (m === 'ce') { const s = S.cfg.subjects.find((x) => sameName(x.name, segs[0])), c = s && segs.length === 2 && cats(s.id).find((x) => sameName(x.name, segs[1])); return segs.length === 1 && s ? subjectMenu(s) : c ? catMenu(s, c) : folderMenu(ce); }
+    if (m === 'importer') openUpload([], ici ? segs : null); else if (m === 'dossier') newFolder(segs); else if (m === 'trier') { S.sort = S.sort === 'date' ? 'name' : 'date'; LS.set('sort', S.sort); renderView(); } else aller(m === 'ajouts' ? '#/recent' : '#/settings'); });
+}
+/** Où il se trouve : le « + » de Mizan range au bon endroit. */
+window.classeurDossier = () => { const r = route(); return r.name === 'browse' ? r.segs : []; };
+/** Mizan vient de ranger ou de retirer quelque chose : la liste se relit tout de suite. */
+window.classeurRafraichir = () => { if (!S.syncing && S.drive) sync().catch(() => {}); };
 
 function viewSearch() {
   const q = S.search.q.trim();
@@ -969,6 +1017,7 @@ async function onClick(e) {
       case 'download': return f && download(f);
       case 'retry': return sync(true);
       case 'relogin': return S.auth.login();
+      case 'un': return menuUn();
       case 'sort': S.sort = S.sort === 'date' ? 'name' : 'date'; LS.set('sort', S.sort); return renderView();
       case 'newfolder': return newFolder(route().segs || []);
       case 'smenu': { const s = subj(act.dataset.sid); return s && subjectMenu(s); }
@@ -980,6 +1029,7 @@ async function onClick(e) {
   const set = t.closest('[data-set]');
   if (set) return onSetting(set);
 
+  const tw = t.closest('[data-travail]'); if (tw) return M_('mizanTravail', tw.dataset.travail);
   const open = t.closest('[data-open]');
   if (open) { const f = S.tree.get(open.dataset.open); if (f) openFile(f); }
 }
@@ -1912,6 +1962,7 @@ function registerSW() {
       const w = reg.installing;
       w?.addEventListener('statechange', () => {
         if (w.state === 'installed' && navigator.serviceWorker.controller) {
+          if (INTEGRE) { const f = () => { if (viewerOpen() || sheetOpen()) return setTimeout(f, 5000); try { w.postMessage('skip'); } catch {} }; f(); return; } // dans Mizan : pas une seconde annonce ; la nouvelle version prend sa place dès qu'aucun document n'est ouvert
           toast('Nouvelle version disponible', { action: 'Mettre à jour', ms: 15000, onAction: () => w.postMessage('skip') });
         }
       });

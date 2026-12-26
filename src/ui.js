@@ -35,6 +35,7 @@ export const I = {
 
 // ---------- Notifications ----------
 export function toast(msg, { action, onAction, error, ms = 3800 } = {}) {
+  try { if (window.parent !== window && window.parent.mizanToast) return window.parent.mizanToast(msg, { action, onAction, ms }); } catch {} // dans Mizan : son message, à sa place
   const root = document.getElementById('toasts');
   const el = document.createElement('div');
   el.className = 'toast' + (error ? ' error' : '');
@@ -47,6 +48,8 @@ export function toast(msg, { action, onAction, error, ms = 3800 } = {}) {
 
 // ---------- Panneaux (fenêtre au centre sur PC, tiroir en bas sur téléphone) ----------
 let current = null;
+/** Une feuille ou un document prend tout l'écran de Mizan, barre du bas comprise. */
+export const plein = (quoi, oui) => { try { if (window.parent !== window) window.parent.mizanPlein?.(quoi, oui); } catch {} };
 
 export function openSheet(html, { onClose, wide } = {}) {
   closeSheet(true);
@@ -55,7 +58,7 @@ export function openSheet(html, { onClose, wide } = {}) {
   wrap.className = 'sheet-wrap';
   wrap.innerHTML = `<div class="sheet-backdrop" data-close></div><div class="sheet${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
   root.appendChild(wrap);
-  requestAnimationFrame(() => wrap.classList.add('in'));
+  plein('feuille', true); requestAnimationFrame(() => wrap.classList.add('in'));
   const sheet = wrap.querySelector('.sheet');
   current = { wrap, onClose };
   if (!history.state?.sheet && !document.documentElement.classList.contains('integre')) history.pushState({ sheet: true }, ''); // dans Mizan : Retour passe par classeurRetour
@@ -69,7 +72,7 @@ export function closeSheet(keepHistory) {
   const c = current;
   current = null;
   c.wrap.classList.remove('in');
-  setTimeout(() => c.wrap.remove(), 180);
+  setTimeout(() => { c.wrap.remove(); if (!current) plein('feuille', false); }, 180);
   if (!keepHistory && history.state?.sheet) history.back();
   c.onClose?.();
 }
