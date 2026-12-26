@@ -630,6 +630,7 @@ async function pickFilter(btn) {
 // Champ de recherche intelligente. Sur la page Recherche : tout le Classeur ; dans un dossier : ce dossier ;
 // ailleurs (accueil, récents) : il emmène à la page Recherche.
 function smartBox(segs) {
+  if (INTEGRE) return `<button type="button" class="smartbox u-f" data-act="finder" data-dossier="${esc(Array.isArray(segs) ? segs[0] || '' : '')}">${I.search}<span>Chercher</span></button>`; // dans Mizan : une seule recherche, la sienne
   const q = segs === 'all' ? S.search.q : Array.isArray(segs) && S.scope?.key === segs.join('/') ? S.scope.q : '';
   const where = Array.isArray(segs) && segs.length ? `dans ${segs[segs.length - 1]}` : 'partout';
   return `<label class="smartbox${q ? ' on' : ''}">
@@ -1020,6 +1021,7 @@ async function onClick(e) {
       case 'retry': return sync(true);
       case 'relogin': return S.auth.login();
       case 'un': return menuUn();
+      case 'finder': return M_('mizanFinder', act.dataset.dossier);
       case 'sort': S.sort = S.sort === 'date' ? 'name' : 'date'; LS.set('sort', S.sort); return renderView();
       case 'newfolder': return newFolder(route().segs || []);
       case 'smenu': { const s = subj(act.dataset.sid); return s && subjectMenu(s); }
