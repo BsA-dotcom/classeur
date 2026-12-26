@@ -912,6 +912,8 @@ function menuUn() {
 }
 /** Où il se trouve : le « + » de Mizan range au bon endroit. */
 window.classeurDossier = () => { const r = route(); return r.name === 'browse' ? r.segs : []; };
+/** Mizan a modifié le document ouvert : la nouvelle version s'affiche. */
+window.classeurRecharger = async () => { const id = viewerFileId(); if (!id) return; await sync(); closeViewer(); openViewerFor(id); };
 /** Mizan vient de ranger ou de retirer quelque chose : la liste se relit tout de suite. */
 window.classeurRafraichir = () => { if (!S.syncing && S.drive) sync().catch(() => {}); };
 
